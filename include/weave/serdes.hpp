@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <optional>
 #include <span>
@@ -66,7 +67,7 @@ struct DecodeError {
 class DecodeFailed : public std::runtime_error {
   public:
     explicit DecodeFailed(const DecodeError &error)
-        : std::runtime_error("weave: decode failed at offset " + std::to_string(error.offset) + ": " + error.message),
+        : std::runtime_error(std::format("weave: decode failed at offset {}: {}", error.offset, error.message)),
           offset_(error.offset) {}
     /// Where in the input decoding stopped.
     [[nodiscard]] std::size_t offset() const noexcept { return offset_; }

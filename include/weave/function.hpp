@@ -58,22 +58,36 @@ template <class R, class... Args> class Function<R(Args...)> {
     }
 
   private:
+    class Target;
+
+    /// What a stored callable can do, written once per callable type. A table
+    /// of plain functions instead of virtual members keeps every operation
+    /// visible at its definition and lets the table live in read-only data.
+    struct Operations {
+        R (*invoke)(Target &target, Args &&...args);
+        /// Move into `buffer` (or keep living on the heap); returns where it is now.
+        Target *(*relocate)(Target &target, std::byte *buffer) noexcept;
+        void (*destroy)(Target &target) noexcept;
+    };
+
     /// The stored callable, seen through its type-erased interface.
     class Target {
       public:
-        Target() = default;
         Target(const Target &) = delete;
         Target &operator=(const Target &) = delete;
         Target(Target &&) = delete;
         Target &operator=(Target &&) = delete;
 
-        virtual R invoke(Args &&...args) = 0;
-        /// Move into `buffer` (or keep living on the heap); returns where it is now.
-        virtual Target *relocate(std::byte *buffer) noexcept = 0;
-        virtual void destroy() noexcept = 0;
+        R invoke(Args &&...args) { return operations_->invoke(*this, static_cast<Args &&>(args)...); }
+        Target *relocate(std::byte *buffer) noexcept { return operations_->relocate(*this, buffer); }
+        void destroy() noexcept { operations_->destroy(*this); }
 
       protected:
+        explicit Target(const Operations &operations) noexcept : operations_(&operations) {}
         ~Target() = default;
+
+      private:
+        const Operations *operations_;
     };
 
     template <class F> static R call(F &callable, Args &&...args) {
@@ -88,32 +102,45 @@ template <class R, class... Args> class Function<R(Args...)> {
     template <class F> class Local final : public Target {
       public:
         template <class A>
-            requires std::is_constructible_v<F, A>
-        explicit Local(A &&callable) : callable_(std::forward<A>(callable)) {}
-        R invoke(Args &&...args) override { return call(callable_, static_cast<Args &&>(args)...); }
-        Target *relocate(std::byte *buffer) noexcept override {
-            Local &moved = *::new (static_cast<void *>(buffer)) Local(std::move(callable_));
-            std::destroy_at(this);
-            return &moved;
-        }
-        void destroy() noexcept override { std::destroy_at(this); }
+            requires(!std::is_same_v<std::remove_cvref_t<A>, Local> && std::is_constructible_v<F, A>)
+        explicit Local(A &&callable) : Target(operations), callable_(std::forward<A>(callable)) {}
 
       private:
-        F callable_;
+        static R invoke_local(Target &target, Args &&...args) {
+            return call(static_cast<Local &>(target).callable_, static_cast<Args &&>(args)...);
+        }
+        static Target *relocate_local(Target &target, std::byte *buffer) noexcept {
+            auto &self = static_cast<Local &>(target);
+            Local &moved = *::new (static_cast<void *>(buffer)) Local(std::move(self.callable_));
+            std::destroy_at(&self);
+            return &moved;
+        }
+        static void destroy_local(Target &target) noexcept { std::destroy_at(&static_cast<Local &>(target)); }
+
+        static constexpr Operations operations{&invoke_local, &relocate_local, &destroy_local};
+
+        [[no_unique_address]] F callable_;
     };
 
     /// A callable too big (or too throwing to move) for the buffer.
     template <class F> class Remote final : public Target {
       public:
         template <class A>
-            requires std::is_constructible_v<F, A>
-        explicit Remote(A &&callable) : callable_(std::forward<A>(callable)) {}
-        R invoke(Args &&...args) override { return call(callable_, static_cast<Args &&>(args)...); }
-        Target *relocate(std::byte * /*buffer*/) noexcept override { return this; }
-        void destroy() noexcept override { const std::unique_ptr<Remote> owned(this); }
+            requires(!std::is_same_v<std::remove_cvref_t<A>, Remote> && std::is_constructible_v<F, A>)
+        explicit Remote(A &&callable) : Target(operations), callable_(std::forward<A>(callable)) {}
 
       private:
-        F callable_;
+        static R invoke_remote(Target &target, Args &&...args) {
+            return call(static_cast<Remote &>(target).callable_, static_cast<Args &&>(args)...);
+        }
+        static Target *relocate_remote(Target &target, std::byte * /*buffer*/) noexcept { return &target; }
+        static void destroy_remote(Target &target) noexcept {
+            const std::unique_ptr<Remote> owned(&static_cast<Remote &>(target));
+        }
+
+        static constexpr Operations operations{&invoke_remote, &relocate_remote, &destroy_remote};
+
+        [[no_unique_address]] F callable_;
     };
 
     static constexpr std::size_t inline_size = 5 * sizeof(void *);
