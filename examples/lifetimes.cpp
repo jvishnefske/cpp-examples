@@ -26,15 +26,11 @@ namespace {
 class Resource {
   public:
     explicit Resource(std::string name) : name_(std::move(name)) { std::cout << std::format("  open {}\n", name_); }
-    Resource(Resource &&other) noexcept : name_(std::exchange(other.name_, {})) {}
+    Resource(Resource &&) = delete;
     Resource &operator=(Resource &&) = delete;
     Resource(const Resource &) = delete;
     Resource &operator=(const Resource &) = delete;
-    ~Resource() {
-        if (!name_.empty()) {
-            std::cout << std::format("  close {}\n", name_);
-        }
-    }
+    ~Resource() { std::cout << std::format("  close {}\n", name_); }
     [[nodiscard]] const std::string &name() const noexcept { return name_; }
 
   private:

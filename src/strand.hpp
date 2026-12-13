@@ -36,18 +36,9 @@ struct Core {
     std::condition_variable idle_cv;
     std::size_t roots = 0;
 
-    void report(const std::exception_ptr &error) {
-        std::scoped_lock lock(error_mutex);
-        if (on_error) {
-            try {
-                on_error(error);
-            } catch (...) {
-                print_error(std::current_exception());
-            }
-        } else {
-            print_error(error);
-        }
-    }
+    /// Hand `error` to the user's handler, or print it. Never throws: a
+    /// handler that throws is reported on stderr.
+    void report(const std::exception_ptr &error) noexcept;
 };
 
 class StrandImpl : public std::enable_shared_from_this<StrandImpl> {

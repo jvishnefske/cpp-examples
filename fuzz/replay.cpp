@@ -29,29 +29,35 @@ int replay_file(const std::filesystem::path &path) {
     return 0;
 }
 
+/// The files to replay: each argument, or every file under it if it is a directory.
+std::vector<std::filesystem::path> inputs(const std::vector<std::filesystem::path> &roots) {
+    std::vector<std::filesystem::path> files;
+    for (const auto &root : roots) {
+        if (!std::filesystem::is_directory(root)) {
+            files.push_back(root);
+            continue;
+        }
+        for (const auto &entry : std::filesystem::recursive_directory_iterator(root)) {
+            if (entry.is_regular_file()) {
+                files.push_back(entry.path());
+            }
+        }
+    }
+    return files;
+}
+
 } // namespace
 
 namespace {
 
 int program(int argc, char **argv) {
     int failures = 0;
-    int files = 0;
-    const std::vector<std::filesystem::path> roots(argv + 1, argv + argc);
-    for (const auto &root : roots) {
-        if (std::filesystem::is_directory(root)) {
-            for (const auto &entry : std::filesystem::recursive_directory_iterator(root)) {
-                if (entry.is_regular_file()) {
-                    failures += replay_file(entry.path());
-                    ++files;
-                }
-            }
-        } else {
-            failures += replay_file(root);
-            ++files;
-        }
+    const auto files = inputs(std::vector<std::filesystem::path>(argv + 1, argv + argc));
+    for (const auto &file : files) {
+        failures += replay_file(file);
     }
-    std::cout << std::format("replayed {} inputs\n", files);
-    return failures == 0 && files > 0 ? 0 : 1;
+    std::cout << std::format("replayed {} inputs\n", files.size());
+    return failures == 0 && !files.empty() ? 0 : 1;
 }
 
 } // namespace

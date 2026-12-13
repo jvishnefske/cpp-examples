@@ -33,14 +33,14 @@ long handle(Account &account, Command command) {
     std::visit(weave::overloaded{
                    [&account](Deposit d) {
                        account.cents += d.cents;
-                       account.history.push_back("deposit " + std::to_string(d.cents));
+                       account.history.push_back(std::format("deposit {}", d.cents));
                    },
                    [&account](Withdraw w) {
                        if (w.cents > account.cents) {
                            throw std::domain_error("insufficient funds");
                        }
                        account.cents -= w.cents;
-                       account.history.push_back("withdraw " + std::to_string(w.cents));
+                       account.history.push_back(std::format("withdraw {}", w.cents));
                    },
                    [](Balance) {
                        // Read-only.

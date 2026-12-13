@@ -22,17 +22,23 @@ using namespace std::chrono_literals;
 weave::Task<std::string> fetch(int id) {
     co_await weave::sleep_for(1ms);
     if (id < 0) {
-        throw std::invalid_argument("no record " + std::to_string(id));
+        throw std::invalid_argument(std::format("no record {}", id));
     }
-    co_return "record-" + std::to_string(id * 7);
+    co_return std::format("record-{}", id * 7);
 }
+
+/// A record that does not have the form "record-<number>".
+class BadRecord : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+};
 
 weave::Task<int> parse(std::string record) {
     const auto dash = record.find('-');
     int value = 0;
     const auto [end, ec] = std::from_chars(record.data() + dash + 1, record.data() + record.size(), value);
     if (ec != std::errc{} || end != record.data() + record.size()) {
-        throw std::runtime_error("bad record: " + record);
+        throw BadRecord(std::format("bad record: {}", record));
     }
     co_return value;
 }

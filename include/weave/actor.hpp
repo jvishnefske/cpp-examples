@@ -68,14 +68,16 @@ struct handler_result<H, S, M> {
     using type = typename unwrap_task<std::invoke_result_t<H &, S &, Event<M>>>::type;
 };
 
-/// `e` lives in the actor loop's frame until the handler's task finishes, so a
+/// Run the handler as a task. It is a coroutine so that a plain function's
+/// exception, too, travels in the task rather than out of the actor loop. `h`,
+/// `s` and `e` live in the loop's frame until this task finishes, so a
 /// coroutine handler may even take the message by const reference.
 template <class H, class S, class M>
 Task<typename handler_result<H, S, M>::type> invoke_handler(H &h, S &s, Event<M> &e) {
     if constexpr (TakesMessage<H, S, M>) {
-        return call_stage(h, s, std::move(e.value));
+        co_return co_await call_stage(h, s, std::move(e.value));
     } else {
-        return call_stage(h, s, std::move(e));
+        co_return co_await call_stage(h, s, std::move(e));
     }
 }
 
@@ -83,24 +85,12 @@ template <class Msg, class Res, class State, class Handler>
 Task<void> actor_loop(Channel<Envelope<Msg, Res>> inbox, State state, Handler handler) {
     while (std::optional<Envelope<Msg, Res>> envelope = co_await inbox.receive()) {
         auto reply = std::move(envelope->reply);
-        try {
-            if constexpr (std::is_void_v<Res>) {
-                co_await invoke_handler<Handler, State, Msg>(handler, state, envelope->event);
-                if (reply) {
-                    reply->set_value(Unit{});
-                }
-            } else {
-                Res result = co_await invoke_handler<Handler, State, Msg>(handler, state, envelope->event);
-                if (reply) {
-                    reply->set_value(std::move(result));
-                }
-            }
-        } catch (...) {
-            if (reply) {
-                reply->set_error(std::current_exception());
-            } else {
-                Executor::current_or_throw().report(std::current_exception());
-            }
+        Outcome<lift_void_t<Res>> outcome =
+            co_await invoke_handler<Handler, State, Msg>(handler, state, envelope->event).settle();
+        if (reply) {
+            reply->set(std::move(outcome));
+        } else if (const std::exception_ptr error = error_of(outcome)) {
+            Executor::current_or_throw().report(error);
         }
     }
 }

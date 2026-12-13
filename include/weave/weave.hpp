@@ -6,6 +6,7 @@
 
 #include "weave/actor.hpp"
 #include "weave/channel.hpp"
+#include "weave/error.hpp"
 #include "weave/flow.hpp"
 #include "weave/function.hpp"
 #include "weave/io.hpp"

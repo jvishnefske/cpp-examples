@@ -13,10 +13,15 @@ namespace {
 constexpr std::size_t max_varint_bytes = 10;
 constexpr std::uint8_t varint_payload = 0x7F;
 constexpr std::uint8_t varint_more = 0x80;
+constexpr std::byte payload_bits{varint_payload};
+constexpr std::byte more_bit{varint_more};
+constexpr std::byte low_nibble{0x0F};
+constexpr unsigned nibble_shift = 4;
 constexpr unsigned bits_per_byte = 8;
 constexpr unsigned varint_shift = 7;
 
-constexpr char hex_digit(unsigned value) noexcept {
+constexpr char hex_digit(std::byte nibble) noexcept {
+    const auto value = std::to_integer<unsigned>(nibble);
     return static_cast<char>(value < 10U ? '0' + value : 'a' + (value - 10U));
 }
 
@@ -35,7 +40,10 @@ constexpr int hex_value(char c) noexcept {
     return -1;
 }
 
-constexpr bool is_control(unsigned char c) noexcept { return c < 0x20U || c == 0x7FU; }
+constexpr bool is_control(char c) noexcept {
+    const auto code = static_cast<unsigned char>(c);
+    return code < 0x20U || code == 0x7FU;
+}
 
 template <class Int> void append_number(std::string &out, Int value) {
     std::array<char, 32> buffer{};
@@ -95,20 +103,21 @@ bool BinaryReader::varint(std::uint64_t &v) {
         if (pos_ >= in_.size()) {
             return fail("unexpected end of input in varint");
         }
-        const auto byte = std::to_integer<std::uint8_t>(in_[pos_]);
-        const std::uint64_t payload = byte & varint_payload;
+        const std::byte byte = in_[pos_];
+        const auto payload = std::to_integer<std::uint64_t>(byte & payload_bits);
         if (i == max_varint_bytes - 1 && payload > 1) {
             return fail("varint overflows 64 bits");
         }
         result |= payload << (i * varint_shift);
         ++pos_;
-        if ((byte & varint_more) == 0) {
-            if (byte == 0 && i > 0) {
-                return fail("varint is not in canonical form");
-            }
-            v = result;
-            return true;
+        if ((byte & more_bit) != std::byte{0}) {
+            continue;
         }
+        if (byte == std::byte{0} && i > 0) {
+            return fail("varint is not in canonical form");
+        }
+        v = result;
+        return true;
     }
     return fail("varint longer than 10 bytes");
 }
@@ -148,8 +157,7 @@ bool BinaryReader::count(std::size_t &n, std::size_t min_element_size) {
         return fail("too many elements");
     }
     const std::size_t remaining = in_.size() - pos_;
-    const std::size_t per_element = min_element_size == 0 ? 1 : min_element_size;
-    if (raw > remaining / per_element) {
+    if (const std::size_t per_element = min_element_size == 0 ? 1 : min_element_size; raw > remaining / per_element) {
         return fail("element count exceeds remaining input");
     }
     n = static_cast<std::size_t>(raw);
@@ -180,7 +188,6 @@ void TextWriter::raw(std::string_view s) { out_->append(s); }
 void TextWriter::string(std::string_view s) {
     out_->push_back('"');
     for (const char c : s) {
-        const auto u = static_cast<unsigned char>(c);
         if (c == '"' || c == '\\') {
             out_->push_back('\\');
             out_->push_back(c);
@@ -190,10 +197,11 @@ void TextWriter::string(std::string_view s) {
             out_->append("\\t");
         } else if (c == '\r') {
             out_->append("\\r");
-        } else if (is_control(u)) {
+        } else if (is_control(c)) {
+            const auto code = static_cast<std::byte>(c);
             out_->append("\\u00");
-            out_->push_back(hex_digit(u >> 4U));
-            out_->push_back(hex_digit(u & 0x0FU));
+            out_->push_back(hex_digit(code >> nibble_shift));
+            out_->push_back(hex_digit(code & low_nibble));
         } else {
             out_->push_back(c);
         }
@@ -281,6 +289,56 @@ bool TextReader::element_allowed(std::size_t count) {
     return true;
 }
 
+bool TextReader::hex_escape(std::string &s) {
+    constexpr std::size_t hex_length = 4;
+    constexpr int hex_base = 16;
+    constexpr int max_code = 0xFF;
+    if (in_.size() - pos_ < hex_length) {
+        return fail("short \\u escape");
+    }
+    int value = 0;
+    for (const char c : in_.substr(pos_, hex_length)) {
+        const int digit = hex_value(c);
+        if (digit < 0) {
+            return fail("bad hex digit in \\u escape");
+        }
+        value = value * hex_base + digit;
+    }
+    if (value > max_code) {
+        return fail("\\u escape above 00ff");
+    }
+    s.push_back(static_cast<char>(static_cast<unsigned char>(value)));
+    pos_ += hex_length;
+    return true;
+}
+
+bool TextReader::escape(std::string &s) {
+    if (in_.size() - pos_ < 2) {
+        return fail("unterminated escape");
+    }
+    const char code = in_[pos_ + 1];
+    pos_ += 2;
+    switch (code) {
+    case '"':
+    case '\\':
+        s.push_back(code);
+        return true;
+    case 'n':
+        s.push_back('\n');
+        return true;
+    case 't':
+        s.push_back('\t');
+        return true;
+    case 'r':
+        s.push_back('\r');
+        return true;
+    case 'u':
+        return hex_escape(s);
+    default:
+        return fail("unknown escape");
+    }
+}
+
 bool TextReader::string(std::string &s) {
     if (!expect('"')) {
         return false;
@@ -292,55 +350,16 @@ bool TextReader::string(std::string &s) {
             ++pos_;
             return true;
         }
-        if (is_control(static_cast<unsigned char>(c))) {
+        if (is_control(c)) {
             return fail("control character in string");
         }
-        if (c != '\\') {
+        if (c == '\\') {
+            if (!escape(s)) {
+                return false;
+            }
+        } else {
             s.push_back(c);
             ++pos_;
-            continue;
-        }
-        if (in_.size() - pos_ < 2) {
-            return fail("unterminated escape");
-        }
-        const char escape = in_[pos_ + 1];
-        pos_ += 2;
-        switch (escape) {
-        case '"':
-        case '\\':
-            s.push_back(escape);
-            break;
-        case 'n':
-            s.push_back('\n');
-            break;
-        case 't':
-            s.push_back('\t');
-            break;
-        case 'r':
-            s.push_back('\r');
-            break;
-        case 'u': {
-            constexpr std::size_t hex_length = 4;
-            if (in_.size() - pos_ < hex_length) {
-                return fail("short \\u escape");
-            }
-            int value = 0;
-            for (std::size_t i = 0; i < hex_length; ++i) {
-                const int digit = hex_value(in_[pos_ + i]);
-                if (digit < 0) {
-                    return fail("bad hex digit in \\u escape");
-                }
-                value = value * 16 + digit;
-            }
-            if (value > 0xFF) {
-                return fail("\\u escape above 00ff");
-            }
-            s.push_back(static_cast<char>(static_cast<unsigned char>(value)));
-            pos_ += hex_length;
-            break;
-        }
-        default:
-            return fail("unknown escape");
         }
     }
     return fail("unterminated string");

@@ -41,7 +41,8 @@ template <class T> struct TopicCore {
         std::erase_if(subscribers, [](const Channel<Event<T>> &c) { return c.closed(); });
     }
 
-    void close() {
+    /// Close every subscriber. Cannot fail, like Channel::close.
+    void close() noexcept {
         std::vector<Channel<Event<T>>> all;
         {
             std::scoped_lock lock(mutex);

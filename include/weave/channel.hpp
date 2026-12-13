@@ -135,26 +135,28 @@ template <Value T> class Channel {
         return Awaiter{state_, ReceiveWaiter{}};
     }
 
-    /// Stop accepting items. Queued items can still be received.
-    void close() const {
-        std::vector<Wake> wakes;
+    /// Stop accepting items. Queued items can still be received. Closing
+    /// cannot fail: if the runtime cannot even queue the wake-ups (out of
+    /// memory), the program terminates rather than leave a waiter stuck.
+    void close() const noexcept {
+        std::deque<ReceiveWaiter *> receivers;
+        std::deque<SendWaiter *> senders;
         {
             std::scoped_lock lock(state_->mutex);
             if (state_->closed) {
                 return;
             }
             state_->closed = true;
-            for (ReceiveWaiter *r : state_->receivers) {
-                wakes.push_back({r->handle, r->resume_on});
-            }
-            state_->receivers.clear();
-            for (SendWaiter *s : state_->senders) {
-                s->accepted = false;
-                wakes.push_back({s->handle, s->resume_on});
-            }
-            state_->senders.clear();
+            receivers.swap(state_->receivers);
+            senders.swap(state_->senders);
         }
-        wake(wakes);
+        for (const ReceiveWaiter *r : receivers) {
+            r->resume_on.post([handle = r->handle] { handle.resume(); });
+        }
+        for (SendWaiter *s : senders) {
+            s->accepted = false;
+            s->resume_on.post([handle = s->handle] { handle.resume(); });
+        }
     }
 
     [[nodiscard]] bool closed() const {

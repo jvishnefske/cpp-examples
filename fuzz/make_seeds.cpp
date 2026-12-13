@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,7 @@ std::vector<fuzz::Message> samples() {
     using fuzz::Level;
     using fuzz::Node;
     std::vector<fuzz::Message> out;
-    out.push_back(fuzz::Message{});
+    out.emplace_back();
     out.push_back(fuzz::Message{
         .version = 1,
         .nodes = {Node{.flag = true,
@@ -42,9 +43,18 @@ std::vector<fuzz::Message> samples() {
     return out;
 }
 
-void write(const std::filesystem::path &path, const void *data, std::size_t size) {
+void write(const std::filesystem::path &path, std::span<const char> data) {
     std::ofstream out(path, std::ios::binary);
-    out.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+std::vector<char> as_chars(const std::vector<std::byte> &bytes) {
+    std::vector<char> chars;
+    chars.reserve(bytes.size());
+    for (const std::byte b : bytes) {
+        chars.push_back(static_cast<char>(std::to_integer<unsigned char>(b)));
+    }
+    return chars;
 }
 
 } // namespace
@@ -59,8 +69,8 @@ int program(int argc, char **argv) {
     for (const auto &message : samples()) {
         const auto bytes = weave::encode(message);
         const auto text = weave::to_text(message);
-        write(root / "binary" / ("seed-" + std::to_string(n) + ".bin"), bytes.data(), bytes.size());
-        write(root / "text" / ("seed-" + std::to_string(n) + ".txt"), text.data(), text.size());
+        write(root / "binary" / std::format("seed-{}.bin", n), as_chars(bytes));
+        write(root / "text" / std::format("seed-{}.txt", n), text);
         ++n;
     }
     std::cout << std::format("wrote {} seeds per format under {}\n", n, root.string());

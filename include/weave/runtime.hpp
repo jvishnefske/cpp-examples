@@ -10,6 +10,7 @@
 // its state needs no locks.
 #pragma once
 
+#include "weave/error.hpp"
 #include "weave/function.hpp"
 #include "weave/task.hpp"
 #include "weave/value.hpp"
@@ -28,13 +29,6 @@
 #include <vector>
 
 namespace weave {
-
-/// Thrown when a message is sent to, or a call is made on, something that has
-/// already stopped (an actor whose last Address is gone, a closed channel).
-class Stopped : public std::runtime_error {
-  public:
-    using std::runtime_error::runtime_error;
-};
 
 class Runtime;
 
@@ -83,7 +77,7 @@ struct Detached {
         void return_void() const noexcept {
             // Completion is reported through the driver's callback.
         }
-        void unhandled_exception() const noexcept { std::terminate(); }
+        [[noreturn]] void unhandled_exception() const noexcept { std::terminate(); }
     };
     std::coroutine_handle<promise_type> handle;
 };
@@ -95,11 +89,7 @@ inline Detached drive(Task<void> task, Function<void(std::exception_ptr)> done) 
         // state) before reporting completion, so wait_idle() returning means
         // that state is gone.
         Task<void> owned = std::move(task);
-        try {
-            co_await std::move(owned);
-        } catch (...) {
-            error = std::current_exception();
-        }
+        error = error_of(co_await std::move(owned).settle());
     }
     done(error);
 }
@@ -107,15 +97,12 @@ inline Detached drive(Task<void> task, Function<void(std::exception_ptr)> done) 
 /// Start `task` as a root on `on`. `done` runs on that strand when it finishes.
 inline void start_root(const Executor &on, Task<void> task, Function<void(std::exception_ptr)> done) {
     on.root_started();
-    Detached driver = drive(std::move(task), [on, done = std::move(done)](std::exception_ptr &&error) mutable {
-        done(std::move(error));
+    Detached driver = drive(std::move(task), [on, done = std::move(done)](const std::exception_ptr &error) mutable {
+        done(error);
         on.root_finished();
     });
     on.post([handle = driver.handle] { handle.resume(); });
 }
-
-/// The outcome of an operation completed by a callback.
-template <class T> using Outcome = std::variant<std::monostate, T, std::exception_ptr>;
 
 /// Await an operation that reports completion through a callback, resuming on
 /// the awaiting coroutine's strand. Used to wrap every Asio operation.
@@ -144,49 +131,55 @@ template <class T> class CallbackAwaiter {
     Outcome<T> outcome_;
 };
 
-struct Unit {};
-
 /// One-shot result slot shared between a producer and one awaiting coroutine.
 template <class T> class Shared {
   public:
-    void set_value(T value) { finish(std::move(value)); }
-    void set_error(std::exception_ptr error) { finish(std::move(error)); }
+    void set_value(T value) { finish(Outcome<T>(std::in_place_index<1>, std::move(value))); }
+    void set_error(const std::exception_ptr &error) { finish(Outcome<T>(std::in_place_index<2>, error)); }
+    /// Complete with a value or an exception, whichever `outcome` holds.
+    void set(Outcome<T> outcome) { finish(std::move(outcome)); }
 
-    auto wait() {
-        struct Awaiter {
-            Shared *self;
-            bool await_ready() const noexcept { return false; }
-            bool await_suspend(std::coroutine_handle<> awaiting) const {
-                Executor on = Executor::current_or_throw();
-                std::scoped_lock lock(self->mutex_);
-                if (self->outcome_.index() != 0) {
-                    return false;
-                }
-                self->waiter_ = awaiting;
-                self->waiter_on_ = std::move(on);
-                return true;
+    /// Wait for the result; rethrows the exception if it failed.
+    auto wait() { return Awaiter<false>{this}; }
+    /// Wait for the outcome without rethrowing.
+    auto settle() { return Awaiter<true>{this}; }
+
+  private:
+    template <bool Settle> struct Awaiter {
+        Shared *self;
+        bool await_ready() const noexcept { return false; }
+        bool await_suspend(std::coroutine_handle<> awaiting) const {
+            Executor on = Executor::current_or_throw();
+            std::scoped_lock lock(self->mutex_);
+            if (self->outcome_.index() != 0) {
+                return false;
             }
-            T await_resume() const {
-                std::scoped_lock lock(self->mutex_);
-                if (auto *error = std::get_if<std::exception_ptr>(&self->outcome_)) {
+            self->waiter_ = awaiting;
+            self->waiter_on_ = std::move(on);
+            return true;
+        }
+        auto await_resume() const {
+            std::scoped_lock lock(self->mutex_);
+            if constexpr (Settle) {
+                return std::move(self->outcome_);
+            } else {
+                if (const auto *error = std::get_if<std::exception_ptr>(&self->outcome_)) {
                     std::rethrow_exception(*error);
                 }
                 return std::move(std::get<T>(self->outcome_));
             }
-        };
-        return Awaiter{this};
-    }
+        }
+    };
 
-  private:
-    template <class V> void finish(V &&outcome) {
+    void finish(Outcome<T> &&outcome) {
         std::coroutine_handle<> waiter;
         Executor on;
         {
             std::scoped_lock lock(mutex_);
-            if (outcome_.index() != 0) {
+            if (outcome_.index() != 0 || outcome.index() == 0) {
                 return;
             }
-            outcome_ = std::forward<V>(outcome);
+            outcome_ = std::move(outcome);
             waiter = std::exchange(waiter_, {});
             on = std::move(waiter_on_);
         }
@@ -222,8 +215,6 @@ template <class T> struct BlockState {
     std::optional<T> value;
     std::exception_ptr error;
 };
-
-template <class T> using lift_void_t = std::conditional_t<std::is_void_v<T>, Unit, T>;
 
 } // namespace detail
 
@@ -263,9 +254,9 @@ class Runtime {
                 out->value.emplace(co_await std::move(inner));
             }
         };
-        run_blocking(body(std::move(task), state), [state](std::exception_ptr error) {
+        run_blocking(body(std::move(task), state), [state](const std::exception_ptr &error) {
             std::scoped_lock lock(state->mutex);
-            state->error = std::move(error);
+            state->error = error;
             state->done = true;
             state->cv.notify_all();
         });
@@ -277,7 +268,7 @@ class Runtime {
         if constexpr (!std::is_void_v<T>) {
             std::optional<T> &value = state->value;
             if (!value.has_value()) {
-                throw std::logic_error("weave: task finished without a result");
+                throw UsageError("weave: task finished without a result");
             }
             return std::move(*value);
         }
@@ -320,18 +311,8 @@ auto offload(F fn) -> Task<std::invoke_result_t<F &>> {
     using Stored = detail::lift_void_t<R>;
     detail::CallbackAwaiter<Stored> awaiter(
         [work = std::move(fn)](typename detail::CallbackAwaiter<Stored>::Complete done) mutable {
-            detail::Executor::current_or_throw().offload([work = std::move(work), done = std::move(done)]() mutable {
-                try {
-                    if constexpr (std::is_void_v<R>) {
-                        work();
-                        done(detail::Unit{});
-                    } else {
-                        done(work());
-                    }
-                } catch (...) {
-                    done(std::current_exception());
-                }
-            });
+            detail::Executor::current_or_throw().offload(
+                [work = std::move(work), done = std::move(done)]() mutable { done(detail::attempt(work)); });
         });
     if constexpr (std::is_void_v<R>) {
         co_await awaiter;
@@ -399,12 +380,11 @@ template <class T> Task<std::vector<T>> when_all(std::vector<Task<T>> tasks) {
     results.reserve(slots.size());
     std::exception_ptr first_error;
     for (auto &slot : slots) {
-        try {
-            results.push_back(co_await slot->wait());
-        } catch (...) {
-            if (!first_error) {
-                first_error = std::current_exception();
-            }
+        detail::Outcome<T> outcome = co_await slot->settle();
+        if (auto *value = std::get_if<1>(&outcome)) {
+            results.push_back(std::move(*value));
+        } else if (!first_error) {
+            first_error = detail::error_of(outcome);
         }
     }
     if (first_error) {

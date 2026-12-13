@@ -27,7 +27,7 @@ weave.hpp     umbrella
   runtime.hpp Runtime, spawn, block_on, start, when_all, ...    (pimpl, src/runtime.cpp)
   channel.hpp Channel<T>: bounded awaitable queue               (header)
   task.hpp    Task<T>                                           (header)
-  function.hpp, value.hpp                                       (header)
+  function.hpp, value.hpp, error.hpp                            (header)
 ```
 
 Templates over user types must be in headers. Everything that touches Asio is
@@ -50,6 +50,24 @@ counters.
   strand and destroys the state only after its last message.
 - **Callbacks are values.** Flow stages are copied into every run, so running a
   Flow twice never shares mutable stage state between runs.
+
+## Errors
+
+- Exceptions are how failures travel, and they always travel with the work:
+  a task's exception reaches whoever awaits it, a `call`'s reaches the caller,
+  an `offload`'s reaches the coroutine that offloaded. Inside the framework
+  they are carried as an `Outcome` (value or `std::exception_ptr`) by the
+  coroutine machinery itself (`Task::settle`, `detail::attempt`), so the
+  library has no catch-all handlers that could swallow one.
+- Work nobody awaits (spawned tasks, actor messages sent with `send`) reports
+  its exception to `RuntimeOptions::on_error`, or stderr by default. A handler
+  that throws is itself reported on stderr; it never stops the runtime.
+- The library's own exceptions: `weave::Stopped` (the other side has gone),
+  `weave::UsageError` (a `std::logic_error`: the API was misused, such as
+  `block_on` inside the runtime) and `weave::DecodeFailed` (from
+  `Result::value()` on a failed decode). Decoding itself never throws.
+- Closing a channel, topic or subscription never fails, so destructors can
+  close safely.
 
 ## Threads and strands
 

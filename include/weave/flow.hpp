@@ -185,7 +185,7 @@ template <class T, class U, class F> class MapStage final : public Puller<U> {
 
   private:
     PullerPtr<T> upstream_;
-    F f_;
+    [[no_unique_address]] F f_;
 };
 
 template <class T, class U, class F> class ParallelMapStage final : public Puller<U> {
@@ -233,7 +233,7 @@ template <class T, class U, class F> class ParallelMapStage final : public Pulle
     using Slot = std::variant<Watermark, Running>;
 
     PullerPtr<T> upstream_;
-    F f_;
+    [[no_unique_address]] F f_;
     std::size_t limit_;
     std::size_t in_flight_ = 0;
     bool upstream_done_ = false;
@@ -259,7 +259,7 @@ template <class T, class P> class FilterStage final : public Puller<T> {
 
   private:
     PullerPtr<T> upstream_;
-    P keep_;
+    [[no_unique_address]] P keep_;
 };
 
 template <class T, class A, class F> class ScanStage final : public Puller<A> {
@@ -282,7 +282,7 @@ template <class T, class A, class F> class ScanStage final : public Puller<A> {
   private:
     PullerPtr<T> upstream_;
     A acc_;
-    F f_;
+    [[no_unique_address]] F f_;
 };
 
 template <class T> class WindowStage final : public Puller<Window<T>> {
@@ -453,8 +453,7 @@ template <Value T> class Flow {
     static Flow from_events(std::vector<Event<T>> events)
         requires std::copy_constructible<T>
     {
-        std::stable_sort(events.begin(), events.end(),
-                         [](const Event<T> &a, const Event<T> &b) { return a.time < b.time; });
+        std::ranges::stable_sort(events, std::ranges::less{}, &Event<T>::time);
         auto shared = std::make_shared<const std::vector<Event<T>>>(std::move(events));
         return Flow([shared]() -> detail::PullerPtr<T> { return std::make_unique<detail::VectorSource<T>>(shared); });
     }

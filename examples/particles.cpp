@@ -10,7 +10,6 @@
 #include <exception>
 #include <format>
 #include <iostream>
-#include <random>
 #include <vector>
 
 namespace {
@@ -48,12 +47,19 @@ struct Sum {
 
 Sum accumulate(Sum s, Weighted w) { return Sum{s.weight + w.weight, s.x + w.weight * w.p.x, s.y + w.weight * w.p.y}; }
 
+/// About `n` particles on an even grid over [-50, 50] x [-50, 50]. A grid
+/// keeps the example deterministic: every run prints the same estimate.
 std::vector<Particle> spread(std::size_t n) {
-    std::mt19937 rng(7);
-    std::uniform_real_distribution<double> coordinate(-50.0, 50.0);
-    std::vector<Particle> cloud(n);
-    for (auto &p : cloud) {
-        p = Particle{coordinate(rng), coordinate(rng)};
+    constexpr double half_width = 50.0;
+    const auto side = static_cast<std::size_t>(std::sqrt(static_cast<double>(n)));
+    const double step = 2.0 * half_width / static_cast<double>(side - 1);
+    std::vector<Particle> cloud;
+    cloud.reserve(side * side);
+    for (std::size_t row = 0; row < side; ++row) {
+        for (std::size_t col = 0; col < side; ++col) {
+            cloud.emplace_back(-half_width + step * static_cast<double>(col),
+                               -half_width + step * static_cast<double>(row));
+        }
     }
     return cloud;
 }

@@ -25,7 +25,7 @@ template <class R, class... Args> class Function<R(Args...)> {
     template <class F>
         requires(!std::is_same_v<std::remove_cvref_t<F>, Function> &&
                  std::is_invocable_r_v<R, std::decay_t<F> &, Args...> && std::is_constructible_v<std::decay_t<F>, F>)
-    Function(F &&callable) { // implicit, like std::function
+    explicit(false) Function(F &&callable) { // implicit on purpose, like std::function
         emplace<std::decay_t<F>>(std::forward<F>(callable));
     }
 
@@ -44,87 +44,108 @@ template <class R, class... Args> class Function<R(Args...)> {
 
     ~Function() { reset(); }
 
-    explicit operator bool() const noexcept { return ops_ != nullptr; }
+    explicit operator bool() const noexcept { return target_ != nullptr; }
 
     /// Call the target. Arguments are forwarded straight through, so a
     /// by-value parameter is constructed once, in the target.
     template <class... A>
         requires(sizeof...(A) == sizeof...(Args) && (std::is_convertible_v<A &&, Args> && ...))
     R operator()(A &&...args) {
-        if (ops_ == nullptr) {
+        if (target_ == nullptr) {
             throw std::bad_function_call();
         }
-        return ops_->invoke(storage_.data(), static_cast<Args>(std::forward<A>(args))...);
+        return target_->invoke(static_cast<Args>(std::forward<A>(args))...);
     }
 
   private:
-    static constexpr std::size_t inline_size = 4 * sizeof(void *);
+    /// The stored callable, seen through its type-erased interface.
+    class Target {
+      public:
+        Target() = default;
+        Target(const Target &) = delete;
+        Target &operator=(const Target &) = delete;
+        Target(Target &&) = delete;
+        Target &operator=(Target &&) = delete;
 
-    struct Ops {
-        R (*invoke)(std::byte *, Args &&...);
-        void (*relocate)(std::byte *dst, std::byte *src) noexcept;
-        void (*destroy)(std::byte *) noexcept;
+        virtual R invoke(Args &&...args) = 0;
+        /// Move into `buffer` (or keep living on the heap); returns where it is now.
+        virtual Target *relocate(std::byte *buffer) noexcept = 0;
+        virtual void destroy() noexcept = 0;
+
+      protected:
+        ~Target() = default;
     };
-
-    template <class F>
-    static constexpr bool stored_inline =
-        sizeof(F) <= inline_size && alignof(F) <= alignof(std::max_align_t) && std::is_nothrow_move_constructible_v<F>;
 
     template <class F> static R call(F &callable, Args &&...args) {
         if constexpr (std::is_void_v<R>) {
-            std::invoke(callable, std::forward<Args>(args)...);
+            std::invoke(callable, static_cast<Args &&>(args)...);
         } else {
-            return std::invoke(callable, std::forward<Args>(args)...);
+            return std::invoke(callable, static_cast<Args &&>(args)...);
         }
     }
 
-    template <class F> struct Inline {
-        static F &get(std::byte *p) noexcept { return *std::launder(reinterpret_cast<F *>(p)); }
-        static R invoke(std::byte *p, Args &&...args) { return call(get(p), std::forward<Args>(args)...); }
-        static void relocate(std::byte *dst, std::byte *src) noexcept {
-            ::new (static_cast<void *>(dst)) F(std::move(get(src)));
-            get(src).~F();
+    /// A callable stored in the inline buffer.
+    template <class F> class Local final : public Target {
+      public:
+        template <class A>
+            requires std::is_constructible_v<F, A>
+        explicit Local(A &&callable) : callable_(std::forward<A>(callable)) {}
+        R invoke(Args &&...args) override { return call(callable_, static_cast<Args &&>(args)...); }
+        Target *relocate(std::byte *buffer) noexcept override {
+            Local &moved = *::new (static_cast<void *>(buffer)) Local(std::move(callable_));
+            std::destroy_at(this);
+            return &moved;
         }
-        static void destroy(std::byte *p) noexcept { get(p).~F(); }
-        static constexpr Ops ops{&invoke, &relocate, &destroy};
+        void destroy() noexcept override { std::destroy_at(this); }
+
+      private:
+        F callable_;
     };
 
-    template <class F> struct Heap {
-        static F *&get(std::byte *p) noexcept { return *std::launder(reinterpret_cast<F **>(p)); }
-        static R invoke(std::byte *p, Args &&...args) { return call(*get(p), std::forward<Args>(args)...); }
-        static void relocate(std::byte *dst, std::byte *src) noexcept {
-            ::new (static_cast<void *>(dst)) F *(get(src));
-        }
-        static void destroy(std::byte *p) noexcept { std::unique_ptr<F> owned(get(p)); }
-        static constexpr Ops ops{&invoke, &relocate, &destroy};
+    /// A callable too big (or too throwing to move) for the buffer.
+    template <class F> class Remote final : public Target {
+      public:
+        template <class A>
+            requires std::is_constructible_v<F, A>
+        explicit Remote(A &&callable) : callable_(std::forward<A>(callable)) {}
+        R invoke(Args &&...args) override { return call(callable_, static_cast<Args &&>(args)...); }
+        Target *relocate(std::byte * /*buffer*/) noexcept override { return this; }
+        void destroy() noexcept override { const std::unique_ptr<Remote> owned(this); }
+
+      private:
+        F callable_;
     };
 
-    template <class F, class Arg> void emplace(Arg &&arg) {
+    static constexpr std::size_t inline_size = 5 * sizeof(void *);
+
+    template <class F>
+    static constexpr bool stored_inline =
+        sizeof(Local<F>) <= inline_size && alignof(Local<F>) <= alignof(std::max_align_t) &&
+        std::is_nothrow_move_constructible_v<F>;
+
+    template <class F, class A> void emplace(A &&callable) {
         if constexpr (stored_inline<F>) {
-            ::new (static_cast<void *>(storage_.data())) F(std::forward<Arg>(arg));
-            ops_ = &Inline<F>::ops;
+            Local<F> &local = *::new (static_cast<void *>(storage_.data())) Local<F>(std::forward<A>(callable));
+            target_ = &local;
         } else {
-            auto owned = std::make_unique<F>(std::forward<Arg>(arg));
-            ::new (static_cast<void *>(storage_.data())) F *(owned.release());
-            ops_ = &Heap<F>::ops;
+            target_ = std::make_unique<Remote<F>>(std::forward<A>(callable)).release();
         }
     }
 
     void take(Function &other) noexcept {
-        if (other.ops_ != nullptr) {
-            other.ops_->relocate(storage_.data(), other.storage_.data());
-            ops_ = std::exchange(other.ops_, nullptr);
+        if (other.target_ != nullptr) {
+            target_ = std::exchange(other.target_, nullptr)->relocate(storage_.data());
         }
     }
 
     void reset() noexcept {
-        if (ops_ != nullptr) {
-            std::exchange(ops_, nullptr)->destroy(storage_.data());
+        if (target_ != nullptr) {
+            std::exchange(target_, nullptr)->destroy();
         }
     }
 
     alignas(std::max_align_t) std::array<std::byte, inline_size> storage_{};
-    const Ops *ops_ = nullptr;
+    Target *target_ = nullptr;
 };
 
 } // namespace weave

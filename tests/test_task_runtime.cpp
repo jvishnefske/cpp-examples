@@ -117,10 +117,56 @@ TEST_CASE("errors from spawned tasks reach on_error") {
     REQUIRE(errors.load() == 1);
 }
 
+TEST_CASE("an error handler that throws does not stop the runtime") {
+    std::atomic<int> calls{0};
+    {
+        weave::Runtime rt({.threads = 1, .on_error = [&calls](const std::exception_ptr &) {
+                               calls.fetch_add(1);
+                               throw std::runtime_error("handler failed");
+                           }});
+        for (int i = 0; i < 2; ++i) {
+            rt.spawn([]() -> Task<void> {
+                throw std::runtime_error("lost");
+                co_return;
+            }());
+        }
+        REQUIRE(rt.block_on(forty_two()) == 42);
+    }
+    REQUIRE(calls.load() == 2);
+}
+
+TEST_CASE("offload carries the work's exception back") {
+    weave::Runtime rt({.threads = 2});
+    auto body = []() -> Task<int> {
+        co_return co_await weave::offload([]() -> int { throw std::invalid_argument("offloaded"); });
+    };
+    REQUIRE_THROWS_AS(rt.block_on(body()), std::invalid_argument);
+}
+
+TEST_CASE("when_all waits for every task, then rethrows the first error") {
+    weave::Runtime rt({.threads = 2});
+    auto finished = std::make_shared<std::atomic<int>>(0);
+    auto slow = [](std::shared_ptr<std::atomic<int>> done) -> Task<int> {
+        co_await weave::sleep_for(5ms);
+        done->fetch_add(1);
+        co_return 1;
+    };
+    auto broken = []() -> Task<int> {
+        throw std::out_of_range("first");
+        co_return 0;
+    };
+    std::vector<Task<int>> tasks;
+    tasks.push_back(broken());
+    tasks.push_back(slow(finished));
+    tasks.push_back(slow(finished));
+    REQUIRE_THROWS_AS(rt.block_on(weave::when_all(std::move(tasks))), std::out_of_range);
+    REQUIRE(finished->load() == 2);
+}
+
 TEST_CASE("awaiting outside a runtime is reported clearly") {
     weave::Runtime rt({.threads = 1});
     auto nested = [](const weave::Runtime *runtime) -> Task<int> { co_return runtime->block_on(forty_two()); };
-    REQUIRE_THROWS_AS(rt.block_on(nested(&rt)), std::logic_error);
+    REQUIRE_THROWS_AS(rt.block_on(nested(&rt)), weave::UsageError);
 }
 
 TEST_CASE("start runs a task in the background until it is awaited") {

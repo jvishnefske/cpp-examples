@@ -120,7 +120,12 @@ TEST_CASE("binary decoding rejects malformed input with an offset") {
     }
     SECTION("value() on an error throws") {
         const auto r = weave::decode<bool>(bytes({0x07}));
-        REQUIRE_THROWS_AS(r.value(), std::runtime_error);
+        REQUIRE_THROWS_AS(r.value(), weave::DecodeFailed);
+        try {
+            (void)r.value();
+        } catch (const weave::DecodeFailed &e) {
+            REQUIRE(e.offset() == r.error().offset);
+        }
     }
 }
 

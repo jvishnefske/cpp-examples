@@ -61,8 +61,8 @@ using weave::net::UdpSocket;
 
 proto::Response answer(const weave::Result<proto::Request> &request) {
     if (!request.ok()) {
-        return proto::Response{0, proto::Failure{"bad request at byte " + std::to_string(request.error().offset) +
-                                                 ": " + request.error().message}};
+        return proto::Response{0, proto::Failure{std::format("bad request at byte {}: {}", request.error().offset,
+                                                             request.error().message)}};
     }
     const proto::Request &r = request.value();
     return std::visit(weave::overloaded{

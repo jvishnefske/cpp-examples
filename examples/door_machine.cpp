@@ -54,14 +54,13 @@ Door transition(Door door, Input input) {
 }
 
 std::string describe(const Door &door) {
-    return std::visit(
-        weave::overloaded{
-            [](const Open &) { return std::string("open"); },
-            [](const Closed &) { return std::string("closed"); },
-            [](const Locked &l) { return "locked (" + std::to_string(l.failed_attempts) + " bad codes)"; },
-            [](const Alarm &) { return std::string("ALARM"); },
-        },
-        door);
+    return std::visit(weave::overloaded{
+                          [](const Open &) { return std::string("open"); },
+                          [](const Closed &) { return std::string("closed"); },
+                          [](const Locked &l) { return std::format("locked ({} bad codes)", l.failed_attempts); },
+                          [](const Alarm &) { return std::string("ALARM"); },
+                      },
+                      door);
 }
 
 weave::Task<void> operate(weave::Machine<Door, Input> door) {

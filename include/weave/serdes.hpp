@@ -62,6 +62,19 @@ struct DecodeError {
     std::size_t offset = 0;
 };
 
+/// Thrown by Result::value() when there is no value.
+class DecodeFailed : public std::runtime_error {
+  public:
+    explicit DecodeFailed(const DecodeError &error)
+        : std::runtime_error("weave: decode failed at offset " + std::to_string(error.offset) + ": " + error.message),
+          offset_(error.offset) {}
+    /// Where in the input decoding stopped.
+    [[nodiscard]] std::size_t offset() const noexcept { return offset_; }
+
+  private:
+    std::size_t offset_;
+};
+
 /// The value or the reason it could not be decoded.
 template <Value T> class Result {
   public:
@@ -71,7 +84,7 @@ template <Value T> class Result {
     [[nodiscard]] bool ok() const noexcept { return storage_.index() == 0; }
     explicit operator bool() const noexcept { return ok(); }
 
-    /// The value; throws std::runtime_error with the decode error otherwise.
+    /// The value; throws DecodeFailed (a std::runtime_error) otherwise.
     T &value() & {
         check();
         return std::get<0>(storage_);
@@ -89,8 +102,7 @@ template <Value T> class Result {
   private:
     void check() const {
         if (!ok()) {
-            const auto &e = std::get<1>(storage_);
-            throw std::runtime_error("weave: decode failed at offset " + std::to_string(e.offset) + ": " + e.message);
+            throw DecodeFailed(std::get<1>(storage_));
         }
     }
     std::variant<T, DecodeError> storage_;
@@ -178,6 +190,10 @@ class TextReader {
 
   private:
     void skip_space() noexcept;
+    /// The escape sequence at the cursor (backslash included).
+    bool escape(std::string &s);
+    /// The four hex digits of a \u escape, at the cursor.
+    bool hex_escape(std::string &s);
     std::string_view in_;
     DecodeLimits limits_;
     std::size_t pos_ = 0;
@@ -333,108 +349,171 @@ template <class T> bool read_integer(BinaryReader &r, T &out) {
     return true;
 }
 
-template <class V, std::size_t I = 0> bool read_variant(BinaryReader &r, std::size_t index, V &out);
+/// Run `body` one nesting level deeper, failing if the input nests too deep.
+template <class Reader, class Body> bool nested(Reader &r, Body body) {
+    const Nested guard(r);
+    return guard.entered() && body();
+}
+
+// ---- binary decoding ---------------------------------------------------------
+
+template <class T> bool read_binary(BinaryReader &r, T &out);
+
+inline bool read_bool_binary(BinaryReader &r, bool &out) {
+    std::uint64_t raw = 0;
+    if (!r.varint(raw)) {
+        return false;
+    }
+    if (raw > 1) {
+        return r.fail("bool must be 0 or 1");
+    }
+    out = raw == 1;
+    return true;
+}
+
+template <class T> bool read_enum_binary(BinaryReader &r, T &out) {
+    require_scoped_enum<T>();
+    std::underlying_type_t<T> raw{};
+    if (!read_integer(r, raw)) {
+        return false;
+    }
+    out = static_cast<T>(raw);
+    return true;
+}
+
+template <class F> bool read_float_binary(BinaryReader &r, F &out) {
+    if constexpr (sizeof(F) == sizeof(std::uint32_t)) {
+        std::uint32_t raw = 0;
+        return r.fixed32(raw) && decode_bits(r, raw, out);
+    } else {
+        std::uint64_t raw = 0;
+        return r.fixed64(raw) && decode_bits(r, raw, out);
+    }
+}
+
+template <class E> bool read_elements_binary(BinaryReader &r, std::vector<E> &out) {
+    std::size_t n = 0;
+    if (!r.count(n, min_size<E>())) {
+        return false;
+    }
+    out.clear();
+    out.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        E element{};
+        if (!read_binary(r, element)) {
+            return false;
+        }
+        out.push_back(std::move(element));
+    }
+    return true;
+}
+
+template <class E> bool read_optional_binary(BinaryReader &r, std::optional<E> &out) {
+    std::uint64_t flag = 0;
+    if (!r.varint(flag)) {
+        return false;
+    }
+    if (flag > 1) {
+        return r.fail("optional flag must be 0 or 1");
+    }
+    if (flag == 0) {
+        out.reset();
+        return true;
+    }
+    E inner{};
+    if (!read_binary(r, inner)) {
+        return false;
+    }
+    out = std::move(inner);
+    return true;
+}
+
+template <class V, std::size_t I = 0> bool read_alternative_binary(BinaryReader &r, std::size_t index, V &out) {
+    if constexpr (I < std::variant_size_v<V>) {
+        if (index != I) {
+            return read_alternative_binary<V, I + 1>(r, index, out);
+        }
+        std::variant_alternative_t<I, V> alt{};
+        if (!read_binary(r, alt)) {
+            return false;
+        }
+        out.template emplace<I>(std::move(alt));
+        return true;
+    } else {
+        return r.fail("variant index out of range");
+    }
+}
+
+template <class V> bool read_variant_binary(BinaryReader &r, V &out) {
+    std::uint64_t index = 0;
+    if (!r.varint(index)) {
+        return false;
+    }
+    if (index >= std::variant_size_v<V>) {
+        return r.fail("variant index out of range");
+    }
+    return read_alternative_binary(r, static_cast<std::size_t>(index), out);
+}
+
+template <class T> bool read_fields_binary(BinaryReader &r, T &out) {
+    return std::apply([&r, &out](const auto &...f) { return (read_binary(r, out.*(f.member)) && ...); },
+                      weave_fields(Type<T>{}));
+}
 
 template <class T> bool read_binary(BinaryReader &r, T &out) {
     if constexpr (std::is_same_v<T, bool>) {
-        std::uint64_t raw = 0;
-        if (!r.varint(raw)) {
-            return false;
-        }
-        if (raw > 1) {
-            return r.fail("bool must be 0 or 1");
-        }
-        out = raw == 1;
-        return true;
+        return read_bool_binary(r, out);
     } else if constexpr (std::is_enum_v<T>) {
-        require_scoped_enum<T>();
-        std::underlying_type_t<T> raw{};
-        if (!read_binary(r, raw)) {
-            return false;
-        }
-        out = static_cast<T>(raw);
-        return true;
+        return read_enum_binary(r, out);
     } else if constexpr (std::is_integral_v<T>) {
         return read_integer(r, out);
-    } else if constexpr (std::is_same_v<T, float>) {
-        std::uint32_t raw = 0;
-        return r.fixed32(raw) && decode_bits(r, raw, out);
-    } else if constexpr (std::is_same_v<T, double>) {
-        std::uint64_t raw = 0;
-        return r.fixed64(raw) && decode_bits(r, raw, out);
+    } else if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>) {
+        return read_float_binary(r, out);
     } else if constexpr (std::is_same_v<T, std::string>) {
         return r.string(out);
     } else if constexpr (is_vector<T>::value) {
-        using E = typename T::value_type;
-        const Nested guard(r);
-        std::size_t n = 0;
-        if (!guard.entered() || !r.count(n, min_size<E>())) {
-            return false;
-        }
-        out.clear();
-        out.reserve(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            E element{};
-            if (!read_binary(r, element)) {
-                return false;
-            }
-            out.push_back(std::move(element));
-        }
-        return true;
+        return nested(r, [&r, &out] { return read_elements_binary(r, out); });
     } else if constexpr (is_optional<T>::value) {
-        const Nested guard(r);
-        std::uint64_t flag = 0;
-        if (!guard.entered() || !r.varint(flag)) {
-            return false;
-        }
-        if (flag > 1) {
-            return r.fail("optional flag must be 0 or 1");
-        }
-        if (flag == 0) {
-            out.reset();
-            return true;
-        }
-        typename T::value_type inner{};
-        if (!read_binary(r, inner)) {
-            return false;
-        }
-        out = std::move(inner);
-        return true;
+        return nested(r, [&r, &out] { return read_optional_binary(r, out); });
     } else if constexpr (is_variant<T>::value) {
-        const Nested guard(r);
-        std::uint64_t index = 0;
-        if (!guard.entered() || !r.varint(index)) {
-            return false;
-        }
-        if (index >= std::variant_size_v<T>) {
-            return r.fail("variant index out of range");
-        }
-        return read_variant(r, static_cast<std::size_t>(index), out);
+        return nested(r, [&r, &out] { return read_variant_binary(r, out); });
     } else if constexpr (Described<T>) {
-        const Nested guard(r);
-        return guard.entered() &&
-               std::apply([&r, &out](const auto &...f) { return (read_binary(r, out.*(f.member)) && ...); },
-                          weave_fields(Type<T>{}));
+        return nested(r, [&r, &out] { return read_fields_binary(r, out); });
     } else {
         static_assert(unsupported<T>, "weave::decode: unsupported field type");
         return false;
     }
 }
 
-template <class V, std::size_t I> bool read_variant(BinaryReader &r, std::size_t index, V &out) {
-    if constexpr (I < std::variant_size_v<V>) {
-        if (index == I) {
-            std::variant_alternative_t<I, V> alt{};
-            if (!read_binary(r, alt)) {
-                return false;
-            }
-            out.template emplace<I>(std::move(alt));
-            return true;
+// ---- text encoding -----------------------------------------------------------
+
+template <class T> void write_text(TextWriter &w, const T &v);
+
+template <class E> void write_elements_text(TextWriter &w, const std::vector<E> &v) {
+    w.raw("[");
+    bool first = true;
+    for (const auto &e : v) {
+        if (!std::exchange(first, false)) {
+            w.raw(",");
         }
-        return read_variant<V, I + 1>(r, index, out);
-    } else {
-        return r.fail("variant index out of range");
+        write_text(w, e);
     }
+    w.raw("]");
+}
+
+template <class T> void write_fields_text(TextWriter &w, const T &v) {
+    w.raw("{");
+    bool first = true;
+    const auto write_field = [&w, &v, &first](const auto &f) {
+        if (!std::exchange(first, false)) {
+            w.raw(",");
+        }
+        w.raw(f.name);
+        w.raw("=");
+        write_text(w, v.*(f.member));
+    };
+    std::apply([&write_field](const auto &...f) { (write_field(f), ...); }, weave_fields(Type<T>{}));
+    w.raw("}");
 }
 
 template <class T> void write_text(TextWriter &w, const T &v) {
@@ -452,15 +531,7 @@ template <class T> void write_text(TextWriter &w, const T &v) {
     } else if constexpr (std::is_same_v<T, std::string>) {
         w.string(v);
     } else if constexpr (is_vector<T>::value) {
-        w.raw("[");
-        bool first = true;
-        for (const auto &e : v) {
-            if (!std::exchange(first, false)) {
-                w.raw(",");
-            }
-            write_text(w, e);
-        }
-        w.raw("]");
+        write_elements_text(w, v);
     } else if constexpr (is_optional<T>::value) {
         if (v) {
             write_text(w, *v);
@@ -472,164 +543,176 @@ template <class T> void write_text(TextWriter &w, const T &v) {
         w.raw(":");
         std::visit([&w](const auto &alt) { write_text(w, alt); }, v);
     } else if constexpr (Described<T>) {
-        w.raw("{");
-        bool first = true;
-        std::apply(
-            [&](const auto &...f) {
-                (([&] {
-                     if (!std::exchange(first, false)) {
-                         w.raw(",");
-                     }
-                     w.raw(f.name);
-                     w.raw("=");
-                     write_text(w, v.*(f.member));
-                 }()),
-                 ...);
-            },
-            weave_fields(Type<T>{}));
-        w.raw("}");
+        write_fields_text(w, v);
     } else {
         static_assert(unsupported<T>, "weave::to_text: unsupported field type");
     }
 }
 
-template <class V, std::size_t I = 0> bool read_text_variant(TextReader &r, std::size_t index, V &out);
+// ---- text decoding -----------------------------------------------------------
 
-template <class T> bool read_text(TextReader &r, T &out) {
-    if constexpr (std::is_same_v<T, bool>) {
-        if (r.keyword("true")) {
-            out = true;
-            return true;
-        }
-        if (r.keyword("false")) {
-            out = false;
-            return true;
-        }
-        return r.fail("expected true or false");
-    } else if constexpr (std::is_enum_v<T>) {
-        require_scoped_enum<T>();
-        std::underlying_type_t<T> raw{};
-        if (!read_text(r, raw)) {
-            return false;
-        }
-        out = static_cast<T>(raw);
+template <class T> bool read_text(TextReader &r, T &out);
+
+inline bool read_bool_text(TextReader &r, bool &out) {
+    if (r.keyword("true")) {
+        out = true;
         return true;
-    } else if constexpr (std::is_integral_v<T> && std::is_unsigned_v<T>) {
-        std::uint64_t raw = 0;
-        if (!r.uinteger(raw)) {
-            return false;
-        }
-        if (!fits<T>(raw)) {
-            return r.fail("integer out of range");
-        }
-        out = static_cast<T>(raw);
+    }
+    if (r.keyword("false")) {
+        out = false;
         return true;
-    } else if constexpr (std::is_integral_v<T>) {
-        std::int64_t raw = 0;
-        if (!r.integer(raw)) {
-            return false;
-        }
-        if (!fits<T>(raw)) {
-            return r.fail("integer out of range");
-        }
-        out = static_cast<T>(raw);
-        return true;
-    } else if constexpr (std::is_floating_point_v<T>) {
-        double raw = 0;
-        if (!r.real(raw)) {
-            return false;
-        }
-        if constexpr (sizeof(T) < sizeof(double)) {
-            constexpr auto limit = static_cast<double>(std::numeric_limits<T>::max());
-            if (std::isfinite(raw) && std::fabs(raw) > limit) { // NaN and infinities fit any float
-                return r.fail("number out of range");
-            }
-        }
-        out = static_cast<T>(raw);
-        return true;
-    } else if constexpr (std::is_same_v<T, std::string>) {
-        return r.string(out);
-    } else if constexpr (is_vector<T>::value) {
-        const Nested guard(r);
-        if (!guard.entered() || !r.expect('[')) {
-            return false;
-        }
-        out.clear();
-        if (r.accept(']')) {
-            return true;
-        }
-        for (bool more = true; more; more = r.accept(',')) {
-            if (!r.element_allowed(out.size())) {
-                return false;
-            }
-            typename T::value_type element{};
-            if (!read_text(r, element)) {
-                return false;
-            }
-            out.push_back(std::move(element));
-        }
-        return r.expect(']');
-    } else if constexpr (is_optional<T>::value) {
-        const Nested guard(r);
-        if (!guard.entered()) {
-            return false;
-        }
-        if (r.keyword("null")) {
-            out.reset();
-            return true;
-        }
-        typename T::value_type inner{};
-        if (!read_text(r, inner)) {
-            return false;
-        }
-        out = std::move(inner);
-        return true;
-    } else if constexpr (is_variant<T>::value) {
-        const Nested guard(r);
-        std::uint64_t index = 0;
-        if (!guard.entered() || !r.uinteger(index) || !r.expect(':')) {
-            return false;
-        }
-        if (index >= std::variant_size_v<T>) {
-            return r.fail("variant index out of range");
-        }
-        return read_text_variant(r, static_cast<std::size_t>(index), out);
-    } else if constexpr (Described<T>) {
-        const Nested guard(r);
-        if (!guard.entered() || !r.expect('{')) {
-            return false;
-        }
-        bool first = true;
-        const bool fields_ok = std::apply(
-            [&](const auto &...f) {
-                return ([&] {
-                    if (!std::exchange(first, false) && !r.expect(',')) {
-                        return false;
-                    }
-                    return r.name(f.name) && r.expect('=') && read_text(r, out.*(f.member));
-                }() && ...);
-            },
-            weave_fields(Type<T>{}));
-        return fields_ok && r.expect('}');
+    }
+    return r.fail("expected true or false");
+}
+
+template <class T> bool read_integer_text(TextReader &r, T &out) {
+    using Wide = std::conditional_t<std::is_unsigned_v<T>, std::uint64_t, std::int64_t>;
+    Wide raw = 0;
+    bool parsed = false;
+    if constexpr (std::is_unsigned_v<T>) {
+        parsed = r.uinteger(raw);
     } else {
-        static_assert(unsupported<T>, "weave::from_text: unsupported field type");
+        parsed = r.integer(raw);
+    }
+    if (!parsed) {
+        return false;
+    }
+    if (!fits<T>(raw)) {
+        return r.fail("integer out of range");
+    }
+    out = static_cast<T>(raw);
+    return true;
+}
+
+template <class T> bool read_enum_text(TextReader &r, T &out) {
+    require_scoped_enum<T>();
+    std::underlying_type_t<T> raw{};
+    if (!read_integer_text(r, raw)) {
+        return false;
+    }
+    out = static_cast<T>(raw);
+    return true;
+}
+
+/// True when `raw` is a finite number too large for T. NaN and the
+/// infinities fit any floating-point type.
+template <class T> bool out_of_float_range(double raw) noexcept {
+    if constexpr (sizeof(T) < sizeof(double)) {
+        constexpr auto limit = static_cast<double>(std::numeric_limits<T>::max());
+        return std::isfinite(raw) && std::fabs(raw) > limit;
+    } else {
         return false;
     }
 }
 
-template <class V, std::size_t I> bool read_text_variant(TextReader &r, std::size_t index, V &out) {
-    if constexpr (I < std::variant_size_v<V>) {
-        if (index == I) {
-            std::variant_alternative_t<I, V> alt{};
-            if (!read_text(r, alt)) {
-                return false;
-            }
-            out.template emplace<I>(std::move(alt));
-            return true;
+template <class T> bool read_float_text(TextReader &r, T &out) {
+    double raw = 0;
+    if (!r.real(raw)) {
+        return false;
+    }
+    if (out_of_float_range<T>(raw)) {
+        return r.fail("number out of range");
+    }
+    out = static_cast<T>(raw);
+    return true;
+}
+
+template <class E> bool read_elements_text(TextReader &r, std::vector<E> &out) {
+    if (!r.expect('[')) {
+        return false;
+    }
+    out.clear();
+    if (r.accept(']')) {
+        return true;
+    }
+    for (bool more = true; more; more = r.accept(',')) {
+        E element{};
+        if (!r.element_allowed(out.size()) || !read_text(r, element)) {
+            return false;
         }
-        return read_text_variant<V, I + 1>(r, index, out);
+        out.push_back(std::move(element));
+    }
+    return r.expect(']');
+}
+
+template <class E> bool read_optional_text(TextReader &r, std::optional<E> &out) {
+    if (r.keyword("null")) {
+        out.reset();
+        return true;
+    }
+    E inner{};
+    if (!read_text(r, inner)) {
+        return false;
+    }
+    out = std::move(inner);
+    return true;
+}
+
+template <class V, std::size_t I = 0> bool read_alternative_text(TextReader &r, std::size_t index, V &out) {
+    if constexpr (I < std::variant_size_v<V>) {
+        if (index != I) {
+            return read_alternative_text<V, I + 1>(r, index, out);
+        }
+        std::variant_alternative_t<I, V> alt{};
+        if (!read_text(r, alt)) {
+            return false;
+        }
+        out.template emplace<I>(std::move(alt));
+        return true;
     } else {
         return r.fail("variant index out of range");
+    }
+}
+
+template <class V> bool read_variant_text(TextReader &r, V &out) {
+    std::uint64_t index = 0;
+    if (!r.uinteger(index) || !r.expect(':')) {
+        return false;
+    }
+    if (index >= std::variant_size_v<V>) {
+        return r.fail("variant index out of range");
+    }
+    return read_alternative_text(r, static_cast<std::size_t>(index), out);
+}
+
+template <class T> bool read_fields_text(TextReader &r, T &out) {
+    if (!r.expect('{')) {
+        return false;
+    }
+    bool first = true;
+    const auto read_field = [&r, &out, &first](const auto &f) {
+        if (!std::exchange(first, false) && !r.expect(',')) {
+            return false;
+        }
+        return r.name(f.name) && r.expect('=') && read_text(r, out.*(f.member));
+    };
+    const bool fields_ok =
+        std::apply([&read_field](const auto &...f) { return (read_field(f) && ...); }, weave_fields(Type<T>{}));
+    return fields_ok && r.expect('}');
+}
+
+template <class T> bool read_text(TextReader &r, T &out) {
+    if constexpr (std::is_same_v<T, bool>) {
+        return read_bool_text(r, out);
+    } else if constexpr (std::is_enum_v<T>) {
+        return read_enum_text(r, out);
+    } else if constexpr (std::is_integral_v<T>) {
+        return read_integer_text(r, out);
+    } else if constexpr (std::is_floating_point_v<T>) {
+        return read_float_text(r, out);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+        return r.string(out);
+    } else if constexpr (is_vector<T>::value) {
+        return nested(r, [&r, &out] { return read_elements_text(r, out); });
+    } else if constexpr (is_optional<T>::value) {
+        return nested(r, [&r, &out] { return read_optional_text(r, out); });
+    } else if constexpr (is_variant<T>::value) {
+        return nested(r, [&r, &out] { return read_variant_text(r, out); });
+    } else if constexpr (Described<T>) {
+        return nested(r, [&r, &out] { return read_fields_text(r, out); });
+    } else {
+        static_assert(unsupported<T>, "weave::from_text: unsupported field type");
+        return false;
     }
 }
 

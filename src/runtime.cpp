@@ -24,6 +24,21 @@ void print_error(const std::exception_ptr &error) noexcept {
     }
 }
 
+void Core::report(const std::exception_ptr &error) noexcept {
+    const std::scoped_lock lock(error_mutex);
+    if (!on_error) {
+        print_error(error);
+        return;
+    }
+    try {
+        on_error(error);
+    } catch (const std::exception &e) {
+        std::cerr << std::format("weave: the error handler threw: {}\n", e.what());
+    } catch (...) {
+        std::cerr << "weave: the error handler threw an exception of unknown type\n";
+    }
+}
+
 std::size_t resolve_threads(std::size_t requested) {
     if (requested != 0) {
         return requested;
@@ -82,8 +97,8 @@ Executor Executor::current() noexcept {
 Executor Executor::current_or_throw() {
     Executor here = current();
     if (!here) {
-        throw std::logic_error("weave: this operation must run inside a weave::Runtime "
-                               "(use Runtime::spawn or Runtime::block_on)");
+        throw UsageError("weave: this operation must run inside a weave::Runtime "
+                         "(use Runtime::spawn or Runtime::block_on)");
     }
     return here;
 }
@@ -121,14 +136,14 @@ void Runtime::spawn(Task<void> task) const {
 
 void Runtime::run_blocking(Task<void> task, Function<void(std::exception_ptr)> done) const {
     if (detail::Executor::current()) {
-        throw std::logic_error("weave: Runtime::block_on called from inside the runtime; co_await the task instead");
+        throw UsageError("weave: Runtime::block_on called from inside the runtime; co_await the task instead");
     }
     detail::start_root(root_.fork(), std::move(task), std::move(done));
 }
 
 void Runtime::wait_idle() const {
     if (detail::Executor::current()) {
-        throw std::logic_error("weave: Runtime::wait_idle called from inside the runtime");
+        throw UsageError("weave: Runtime::wait_idle called from inside the runtime");
     }
     detail::Core &core = root_.impl_->core();
     std::unique_lock lock(core.idle_mutex);

@@ -48,3 +48,23 @@ TEST_CASE("an empty Function throws when called") {
     REQUIRE_FALSE(f);
     REQUIRE_THROWS_AS(f(), std::bad_function_call);
 }
+
+TEST_CASE("Function keeps a small callable's state through moves") {
+    weave::Function<int()> f = [n = 0]() mutable { return ++n; };
+    REQUIRE(f() == 1);
+    weave::Function<int()> g = std::move(f);
+    REQUIRE_FALSE(f);
+    REQUIRE(g() == 2);
+    weave::Function<int()> h;
+    h = std::move(g);
+    REQUIRE(h() == 3);
+}
+
+TEST_CASE("Function moves a heap callable without copying it") {
+    std::array<std::shared_ptr<int>, 8> many{};
+    many[0] = std::make_shared<int>(5);
+    weave::Function<int()> f = [many] { return *many[0]; };
+    weave::Function<int()> g = std::move(f);
+    REQUIRE(many[0].use_count() == 2);
+    REQUIRE(g() == 5);
+}

@@ -10,7 +10,6 @@
 #include <exception>
 #include <format>
 #include <iostream>
-#include <random>
 #include <vector>
 
 namespace {
@@ -33,12 +32,15 @@ struct Kalman {
     }
 };
 
+/// Readings of `truth` with a sensor wobble of about +-2 made of two
+/// unrelated sine waves. It averages out like noise but is the same on every
+/// run, so the example's output is reproducible.
 std::vector<double> noisy_readings(double truth, std::size_t n) {
-    std::mt19937 rng(42);
-    std::normal_distribution<double> noise(0.0, 2.0);
-    std::vector<double> readings(n);
-    for (auto &r : readings) {
-        r = truth + noise(rng);
+    std::vector<double> readings;
+    readings.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto t = static_cast<double>(i);
+        readings.push_back(truth + 1.5 * std::sin(1.7 * t) + 1.3 * std::sin(0.37 * t + 1.0));
     }
     return readings;
 }

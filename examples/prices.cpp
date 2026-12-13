@@ -51,7 +51,7 @@ struct Momentum {
     std::size_t bars = 0;
 };
 
-Momentum next_momentum(Momentum state, Bar bar) {
+Momentum next_momentum(Momentum state, const Bar &bar) {
     state.change = state.bars == 0 ? 0.0 : bar.mean - state.previous_mean;
     state.previous_mean = bar.mean;
     ++state.bars;
@@ -71,7 +71,7 @@ std::vector<Trade> history() {
     std::vector<Trade> trades;
     for (int i = 0; i < 600; ++i) {
         const double price = 100.0 + 5.0 * std::sin(i / 60.0);
-        trades.push_back(Trade{i % 3 == 0 ? "OTHER" : "ACME", price, open + std::chrono::seconds{i}});
+        trades.emplace_back(i % 3 == 0 ? "OTHER" : "ACME", price, open + std::chrono::seconds{i});
     }
     return trades;
 }
