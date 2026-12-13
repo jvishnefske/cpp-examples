@@ -18,12 +18,18 @@ build:
 test: build
 	@cd $(BUILD_DIR) && ctest --output-on-failure
 
-# Generate coverage report using gcov/lcov
+# Generate coverage report using gcov/lcov.
+# Only the project's own sources are measured: the capture keeps files under
+# the source tree and drops everything inside the build directory (FetchContent
+# dependencies such as Catch2, Boost and fmt live in $(BUILD_DIR)/_deps), so
+# system headers and third-party code never enter the report.
 coverage: test
 	@mkdir -p $(BUILD_DIR)/coverage
-	@lcov --capture --directory $(BUILD_DIR) --output-file $(BUILD_DIR)/coverage/coverage.info --ignore-errors mismatch,source,gcov
-	@lcov --remove $(BUILD_DIR)/coverage/coverage.info '/usr/*' '*/thirdparty/*' '*/_deps/*' --output-file $(BUILD_DIR)/coverage/coverage.info --ignore-errors unused,source
-	@genhtml $(BUILD_DIR)/coverage/coverage.info --output-directory $(BUILD_DIR)/coverage/html --ignore-errors source || true
+	@lcov --capture --directory $(BUILD_DIR) \
+		--include '$(CURDIR)/*' \
+		--exclude '$(CURDIR)/$(BUILD_DIR)/*' \
+		--output-file $(BUILD_DIR)/coverage/coverage.info
+	@genhtml $(BUILD_DIR)/coverage/coverage.info --output-directory $(BUILD_DIR)/coverage/html
 	@echo "Coverage report generated at $(BUILD_DIR)/coverage/html/index.html"
 
 # Clean build artifacts
