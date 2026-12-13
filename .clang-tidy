@@ -1,7 +1,39 @@
----
-Checks:              '-*,cppcoreguidelines-*'
-#  ,performance-*,cppcoreguidelines-*,bugprone-*,misc-*,modernize-*,readability-*,cert-*'
-WarningsAsErrors:    'hicpp-*'
-HeaderFilterRegex:   ''
-FormatStyle:         file
-InheritParentConfig: true
+# Checks that catch real bugs and lifetime mistakes.
+# Turned off:
+#  - checks that only enforce a style: trailing return types, designated
+#    initialisers, magic numbers in examples;
+#  - checks that clash with the type erasure the library is built on (the
+#    casts inside Function's buffer are reviewed by hand and covered by the
+#    sanitizer runs);
+#  - avoid-reference-coroutine-parameters: an actor handler taking `State &`
+#    across co_await is the library's central, safe pattern (the actor owns its
+#    state for longer than any handler runs). Every other coroutine in weave
+#    takes its parameters by value; the Value concept rejects non-owning types.
+Checks: >
+  -*,
+  bugprone-*,
+  cppcoreguidelines-*,
+  performance-*,
+  modernize-*,
+  concurrency-*,
+  misc-*,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -bugprone-easily-swappable-parameters,
+  -misc-non-private-member-variables-in-classes,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-non-private-member-variables-in-classes,
+  -modernize-use-designated-initializers,
+  -cppcoreguidelines-avoid-reference-coroutine-parameters
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(include/weave|src|fuzz)/[^/]*\.hpp$'
+CheckOptions:
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+    value: true
+  - key: misc-const-correctness.AnalyzeValues
+    value: false

@@ -43,5 +43,12 @@ coverage.xml
 *.app
 
 cmake-build*
+# meson build directories
+build/
+build-*/
 .aider*
 .idea
+# libFuzzer output (move a crash into fuzz/corpus/<format>/ to keep it as a test)
+fuzz-*.log
+crash-*
+fuzz/corpus/crashes/

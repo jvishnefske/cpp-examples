@@ -1,0 +1,198 @@
+#include "weave/serdes.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace {
+namespace sample {
+
+enum class Unit : std::uint8_t { celsius, kelvin };
+
+struct Reading {
+    std::string sensor;
+    double value{};
+    std::int64_t seq{};
+    Unit unit{Unit::celsius};
+    std::optional<float> error;
+};
+constexpr auto weave_fields(weave::Type<Reading>) {
+    return weave::fields(weave::field("sensor", &Reading::sensor), weave::field("value", &Reading::value),
+                         weave::field("seq", &Reading::seq), weave::field("unit", &Reading::unit),
+                         weave::field("error", &Reading::error));
+}
+
+struct Batch {
+    std::vector<Reading> readings;
+    std::variant<std::int32_t, std::string> tag;
+    bool final_batch{};
+};
+constexpr auto weave_fields(weave::Type<Batch>) {
+    return weave::fields(weave::field("readings", &Batch::readings), weave::field("tag", &Batch::tag),
+                         weave::field("final", &Batch::final_batch));
+}
+
+bool operator==(const Reading &a, const Reading &b) {
+    return a.sensor == b.sensor && a.value == b.value && a.seq == b.seq && a.unit == b.unit && a.error == b.error;
+}
+bool operator==(const Batch &a, const Batch &b) {
+    return a.readings == b.readings && a.tag == b.tag && a.final_batch == b.final_batch;
+}
+
+Batch example() {
+    return Batch{
+        {Reading{"t1", 21.5, -3, Unit::celsius, std::nullopt},
+         Reading{"quote \" and \\ and \n", -0.125, std::numeric_limits<std::int64_t>::min(), Unit::kelvin, 1.5F}},
+        std::string("night"),
+        true};
+}
+
+std::vector<std::byte> bytes(std::initializer_list<int> values) {
+    std::vector<std::byte> out;
+    for (const int v : values) {
+        out.push_back(static_cast<std::byte>(v));
+    }
+    return out;
+}
+
+} // namespace sample
+} // namespace
+
+TEST_CASE("binary round trip") {
+    const auto batch = sample::example();
+    const auto encoded = weave::encode(batch);
+    const auto decoded = weave::decode<sample::Batch>(encoded);
+    REQUIRE(decoded.ok());
+    REQUIRE(decoded.value() == batch);
+}
+
+TEST_CASE("text round trip and format") {
+    const sample::Reading reading{"a", 1.5, 3, sample::Unit::kelvin, std::nullopt};
+    REQUIRE(weave::to_text(reading) == R"({sensor="a",value=1.5,seq=3,unit=1,error=null})");
+    const auto batch = sample::example();
+    const auto text = weave::to_text(batch);
+    const auto parsed = weave::from_text<sample::Batch>(text);
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.value() == batch);
+}
+
+TEST_CASE("text accepts whitespace between tokens") {
+    const auto parsed =
+        weave::from_text<sample::Reading>(" { sensor = \"b\" , value = 2 , seq = -1 , unit = 0 , error = 0.5 } ");
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.value().error == 0.5F);
+}
+
+TEST_CASE("binary decoding rejects malformed input with an offset") {
+    using sample::bytes;
+    SECTION("truncated") {
+        auto encoded = weave::encode(sample::example());
+        encoded.pop_back();
+        REQUIRE_FALSE(weave::decode<sample::Batch>(encoded).ok());
+    }
+    SECTION("trailing bytes") {
+        auto encoded = weave::encode(sample::example());
+        encoded.push_back(std::byte{0});
+        const auto r = weave::decode<sample::Batch>(encoded);
+        REQUIRE_FALSE(r.ok());
+        REQUIRE(r.error().offset == encoded.size() - 1);
+    }
+    SECTION("huge length prefix does not allocate") {
+        const auto r = weave::decode<std::vector<std::int64_t>>(bytes({0xff, 0xff, 0xff, 0xff, 0x0f}));
+        REQUIRE_FALSE(r.ok());
+    }
+    SECTION("non-canonical varint") { REQUIRE_FALSE(weave::decode<std::uint32_t>(bytes({0x80, 0x00})).ok()); }
+    SECTION("varint overflow") {
+        REQUIRE_FALSE(
+            weave::decode<std::uint64_t>(bytes({0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02})).ok());
+    }
+    SECTION("out of range integer") { REQUIRE_FALSE(weave::decode<std::uint8_t>(bytes({0x80, 0x02})).ok()); }
+    SECTION("bad bool") { REQUIRE_FALSE(weave::decode<bool>(bytes({0x02})).ok()); }
+    SECTION("bad variant index") {
+        REQUIRE_FALSE((weave::decode<std::variant<std::int32_t, std::string>>(bytes({0x05, 0x00}))).ok());
+    }
+    SECTION("value() on an error throws") {
+        const auto r = weave::decode<bool>(bytes({0x07}));
+        REQUIRE_THROWS_AS(r.value(), weave::DecodeFailed);
+        try {
+            (void)r.value();
+        } catch (const weave::DecodeFailed &e) {
+            REQUIRE(e.offset() == r.error().offset);
+        }
+    }
+}
+
+TEST_CASE("text decoding rejects malformed input") {
+    REQUIRE_FALSE(weave::from_text<sample::Reading>("{sensor=\"a\"}").ok());
+    REQUIRE_FALSE(weave::from_text<sample::Reading>(R"({value=1,sensor="a",seq=1,unit=0,error=null})").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>("\"unterminated").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>("\"bad \\q escape\"").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>("\"\\u0100\"").ok());
+    REQUIRE_FALSE(weave::from_text<std::int8_t>("200").ok());
+    REQUIRE_FALSE(weave::from_text<float>("1e300").ok());
+    REQUIRE_FALSE(weave::from_text<std::vector<int>>("[1,2").ok());
+    REQUIRE_FALSE(weave::from_text<std::vector<int>>("[1,2] x").ok());
+}
+
+TEST_CASE("nesting depth is limited") {
+    std::string deep(200, '[');
+    deep += std::string(200, ']');
+    using Nested = std::vector<std::vector<std::vector<std::vector<int>>>>;
+    REQUIRE_FALSE(weave::from_text<Nested>(deep).ok());
+    weave::DecodeLimits tight;
+    tight.max_depth = 2;
+    REQUIRE_FALSE(weave::from_text<Nested>("[[[[]]]]", tight).ok());
+    REQUIRE(weave::from_text<Nested>("[[[[]]]]").ok());
+}
+
+TEST_CASE("special floating point values survive text") {
+    const auto inf = weave::from_text<double>(weave::to_text(std::numeric_limits<double>::infinity()));
+    REQUIRE(inf.ok());
+    REQUIRE(std::isinf(inf.value()));
+    const auto nan = weave::from_text<double>(weave::to_text(std::numeric_limits<double>::quiet_NaN()));
+    REQUIRE(nan.ok());
+    REQUIRE(std::isnan(nan.value()));
+}
+
+TEST_CASE("NaN has one binary encoding") {
+    // A NaN with a payload is written as the plain quiet NaN of its sign...
+    const auto payload = std::bit_cast<double>(std::uint64_t{0xfff6000000000064});
+    REQUIRE(std::isnan(payload));
+    const auto bytes = weave::encode(payload);
+    REQUIRE(bytes == weave::encode(-std::numeric_limits<double>::quiet_NaN()));
+    const auto back = weave::decode<double>(bytes);
+    REQUIRE(back.ok());
+    REQUIRE(std::isnan(back.value()));
+    REQUIRE(std::signbit(back.value()));
+
+    // ...and the decoder refuses any other NaN bits, so decode then encode
+    // always gives back the input.
+    std::vector<std::byte> raw(8);
+    const auto bits = std::bit_cast<std::uint64_t>(payload);
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        raw[i] = static_cast<std::byte>((bits >> (8 * i)) & 0xffU);
+    }
+    REQUIRE_FALSE(weave::decode<double>(raw).ok());
+
+    const auto float_nan = weave::decode<float>(weave::encode(std::numeric_limits<float>::quiet_NaN()));
+    REQUIRE(float_nan.ok());
+    REQUIRE(std::isnan(float_nan.value()));
+}
+
+TEST_CASE("float infinities survive text, out-of-range floats do not parse") {
+    for (const float v : {std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(),
+                          std::numeric_limits<float>::max(), std::numeric_limits<float>::denorm_min()}) {
+        const auto back = weave::from_text<float>(weave::to_text(v));
+        REQUIRE(back.ok());
+        REQUIRE(back.value() == v);
+    }
+    REQUIRE_FALSE(weave::from_text<float>("1e39").ok());
+    REQUIRE_FALSE(weave::from_text<float>("-1e39").ok());
+}
