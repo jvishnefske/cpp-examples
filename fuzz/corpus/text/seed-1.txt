@@ -1,0 +1,1 @@
+{version=1,nodes=[{flag=true,level=2,small=255,signed_value=-42,big=18446744073709551615,ratio=0.5,leaves=[{name="alpha",reading=1.25,offset=-7},{name="tab\there \"quoted\"",reading=-0,offset=null}],grid=[[1,-2,3],[],[-9223372036854775808]],choice=1:"text choice"}],comment="line one\nline two"}

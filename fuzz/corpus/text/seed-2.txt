@@ -1,0 +1,1 @@
+{version=7,nodes=[{flag=false,level=0,small=0,signed_value=0,big=0,ratio=0,leaves=[],grid=[],choice=2:{name="nested",reading=3.5,offset=100}},{flag=false,level=1,small=0,signed_value=0,big=0,ratio=0,leaves=[],grid=[],choice=3:[0,2]},{flag=false,level=0,small=0,signed_value=0,big=0,ratio=0,leaves=[],grid=[],choice=0:123456}],comment=null}
