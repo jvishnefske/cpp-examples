@@ -5,10 +5,6 @@ state machines and serialization, all on coroutines that own their data.
 
 [![CI](https://github.com/jvishnefske/cpp-examples/actions/workflows/ci.yml/badge.svg)](https://github.com/jvishnefske/cpp-examples/actions/workflows/ci.yml)
 
-This repository used to be a loose collection of C++ examples. Every example is
-now written against `weave`; the old code is listed in
-[docs/legacy.md](docs/legacy.md).
-
 ## Quick start
 
 Everything runs through the nix flake, so the compilers and Boost are pinned.
