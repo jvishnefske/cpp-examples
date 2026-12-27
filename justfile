@@ -48,11 +48,13 @@ seeds: (build "build")
 # which switch to lcov when one is on PATH): HTML and Cobertura reports in
 # build-coverage/meson-logs, and build-coverage/sonarqube.xml (SonarQube
 # generic format) for the SonarCloud scan. Template instances of a line are
-# merged into one line.
+# merged into one line, and only the source's own branches count: not the
+# exception edges gcc adds to every call that may throw, nor branches it
+# marks unreachable.
 coverage:
     {{nix}} bash -c 'test -d build-coverage || meson setup build-coverage -Db_coverage=true; meson test -C build-coverage --print-errorlogs'
     mkdir -p build-coverage/meson-logs/coveragereport
-    {{nix}} gcovr --root . --object-directory build-coverage --exclude 'tests/' --merge-lines --print-summary --html-details build-coverage/meson-logs/coveragereport/index.html --cobertura build-coverage/meson-logs/coverage.xml --sonarqube build-coverage/sonarqube.xml
+    {{nix}} gcovr --root . --object-directory build-coverage --exclude 'tests/' --merge-lines --exclude-throw-branches --exclude-unreachable-branches --print-summary --html-details build-coverage/meson-logs/coveragereport/index.html --cobertura build-coverage/meson-logs/coverage.xml --sonarqube build-coverage/sonarqube.xml
 
 # clang-tidy over the library, tests and examples
 lint:
