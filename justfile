@@ -43,9 +43,16 @@ fuzz seconds="60":
 seeds: (build "build")
     ./build/fuzz/make_seeds fuzz/corpus
 
-# Line coverage report (gcovr) in build-coverage/meson-logs
+# Line coverage of the library, examples and fuzz targets (gcovr, the dev
+# shell's copy, called directly rather than through meson's coverage targets,
+# which switch to lcov when one is on PATH): HTML and Cobertura reports in
+# build-coverage/meson-logs, and build-coverage/sonarqube.xml (SonarQube
+# generic format) for the SonarCloud scan. Template instances of a line are
+# merged into one line.
 coverage:
-    {{nix}} bash -c 'test -d build-coverage || meson setup build-coverage -Db_coverage=true; meson test -C build-coverage; ninja -C build-coverage coverage-xml coverage-html'
+    {{nix}} bash -c 'test -d build-coverage || meson setup build-coverage -Db_coverage=true; meson test -C build-coverage --print-errorlogs'
+    mkdir -p build-coverage/meson-logs/coveragereport
+    {{nix}} gcovr --root . --object-directory build-coverage --exclude 'tests/' --merge-lines --print-summary --html-details build-coverage/meson-logs/coveragereport/index.html --cobertura build-coverage/meson-logs/coverage.xml --sonarqube build-coverage/sonarqube.xml
 
 # clang-tidy over the library, tests and examples
 lint:

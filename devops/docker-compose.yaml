@@ -15,7 +15,9 @@ services:
 #    ports:
 #      - "5432:5432"
     environment:
-      - POSTGRES_PASSWORD=password
+      # Set POSTGRES_PASSWORD in the environment (or an .env file) before
+      # `docker compose up`; no password is kept in this file.
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
   nginx:
     image:
       nginx
@@ -41,7 +43,7 @@ services:
       - GITEA_DOMAIN=tahoma.lan
       - GITEA_DATABASE_HOST=127.0.0.1
       - GITEA_DATABASE_PORT_NUMBER=5432
-      - GITEA_DATABASE_PASSWORD=password
+      - GITEA_DATABASE_PASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
   jenkins-ssh-agent:
     image: jenkins/ssh-agent
 #  zuul-scheduler:
