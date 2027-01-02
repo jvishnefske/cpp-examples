@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -72,24 +74,27 @@ TEST_CASE("binary round trip") {
 
 TEST_CASE("readings and batches are equal only when every field is") {
     const sample::Reading reading{"a", 1.5, 3, sample::Unit::kelvin, 0.25F};
-    REQUIRE(reading == sample::Reading{"a", 1.5, 3, sample::Unit::kelvin, 0.25F});
-    REQUIRE(reading != sample::Reading{"b", 1.5, 3, sample::Unit::kelvin, 0.25F});
-    REQUIRE(reading != sample::Reading{"a", 2.5, 3, sample::Unit::kelvin, 0.25F});
-    REQUIRE(reading != sample::Reading{"a", 1.5, 4, sample::Unit::kelvin, 0.25F});
-    REQUIRE(reading != sample::Reading{"a", 1.5, 3, sample::Unit::celsius, 0.25F});
-    REQUIRE(reading != sample::Reading{"a", 1.5, 3, sample::Unit::kelvin, std::nullopt});
+    const sample::Reading same{"a", 1.5, 3, sample::Unit::kelvin, 0.25F};
+    std::array<sample::Reading, 5> one_field_differs;
+    one_field_differs.fill(reading);
+    one_field_differs[0].sensor = "b";
+    one_field_differs[1].value = 2.5;
+    one_field_differs[2].seq = 4;
+    one_field_differs[3].unit = sample::Unit::celsius;
+    one_field_differs[4].error.reset();
+    REQUIRE(reading == same);
+    REQUIRE(
+        std::ranges::none_of(one_field_differs, [&reading](const sample::Reading &other) { return other == reading; }));
 
     const auto batch = sample::example();
-    REQUIRE(batch == sample::example());
-    auto other_readings = sample::example();
-    other_readings.readings.pop_back();
-    REQUIRE(batch != other_readings);
-    auto other_tag = sample::example();
-    other_tag.tag = std::int32_t{7};
-    REQUIRE(batch != other_tag);
-    auto other_final = sample::example();
-    other_final.final_batch = false;
-    REQUIRE(batch != other_final);
+    const auto same_batch = sample::example();
+    std::array<sample::Batch, 3> one_member_differs;
+    one_member_differs.fill(batch);
+    one_member_differs[0].readings.pop_back();
+    one_member_differs[1].tag = std::int32_t{7};
+    one_member_differs[2].final_batch = false;
+    REQUIRE(batch == same_batch);
+    REQUIRE(std::ranges::none_of(one_member_differs, [&batch](const sample::Batch &other) { return other == batch; }));
 }
 
 TEST_CASE("text round trip and format") {
