@@ -2,7 +2,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, branch-cfamily-scan]
   pull_request:
     # ready_for_review re-runs the checks, including the SonarCloud scan, when a draft is marked ready.
     types: [opened, synchronize, reopened, ready_for_review]
