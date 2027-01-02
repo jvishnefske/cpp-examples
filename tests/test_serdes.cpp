@@ -70,6 +70,28 @@ TEST_CASE("binary round trip") {
     REQUIRE(decoded.value() == batch);
 }
 
+TEST_CASE("readings and batches are equal only when every field is") {
+    const sample::Reading reading{"a", 1.5, 3, sample::Unit::kelvin, 0.25F};
+    REQUIRE(reading == sample::Reading{"a", 1.5, 3, sample::Unit::kelvin, 0.25F});
+    REQUIRE(reading != sample::Reading{"b", 1.5, 3, sample::Unit::kelvin, 0.25F});
+    REQUIRE(reading != sample::Reading{"a", 2.5, 3, sample::Unit::kelvin, 0.25F});
+    REQUIRE(reading != sample::Reading{"a", 1.5, 4, sample::Unit::kelvin, 0.25F});
+    REQUIRE(reading != sample::Reading{"a", 1.5, 3, sample::Unit::celsius, 0.25F});
+    REQUIRE(reading != sample::Reading{"a", 1.5, 3, sample::Unit::kelvin, std::nullopt});
+
+    const auto batch = sample::example();
+    REQUIRE(batch == sample::example());
+    auto other_readings = sample::example();
+    other_readings.readings.pop_back();
+    REQUIRE(batch != other_readings);
+    auto other_tag = sample::example();
+    other_tag.tag = std::int32_t{7};
+    REQUIRE(batch != other_tag);
+    auto other_final = sample::example();
+    other_final.final_batch = false;
+    REQUIRE(batch != other_final);
+}
+
 TEST_CASE("text round trip and format") {
     const sample::Reading reading{"a", 1.5, 3, sample::Unit::kelvin, std::nullopt};
     REQUIRE(weave::to_text(reading) == R"({sensor="a",value=1.5,seq=3,unit=1,error=null})");
