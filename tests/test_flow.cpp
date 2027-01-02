@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
+#include "test_error.hpp"
+
 #include <chrono>
 #include <optional>
 #include <string>
@@ -123,7 +125,7 @@ TEST_CASE("exceptions in a stage end the run and reach the caller") {
     weave::Runtime rt({.threads = 1});
     const auto broken = Flow<int>::from({1, 2, 3}).map([](int x) {
         if (x == 2) {
-            throw std::runtime_error("bad element");
+            throw weave_test::TestError("bad element");
         }
         return x;
     });

@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ std::vector<std::byte> bytes_of(const std::string &s) {
 std::string text_of(const std::vector<std::byte> &b) {
     std::string out;
     for (const std::byte x : b) {
-        out.push_back(static_cast<char>(x));
+        out.push_back(std::to_integer<char>(x));
     }
     return out;
 }
