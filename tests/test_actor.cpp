@@ -86,7 +86,7 @@ TEST_CASE("an actor's state is destroyed once its last address is gone") {
         weave::Runtime rt({.threads = 2});
         {
             auto holder =
-                weave::spawn<int>(rt, std::move(alive), [](std::shared_ptr<int> &state, int x) { *state += x; });
+                weave::spawn<int>(rt, std::move(alive), [](const std::shared_ptr<int> &state, int x) { *state += x; });
             REQUIRE(holder.try_send(1));
         }
         rt.wait_idle();

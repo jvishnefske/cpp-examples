@@ -29,6 +29,72 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Check the SonarCloud scope
+        # SonarCloud's CFamily analyzer disregards sonar.tests, so the C/C++
+        # tests are listed in sonar.sources. This fails when a tracked C/C++
+        # file is not in sonar.sources or any file is indexed twice.
+        if: matrix.recipe == 'lint'
+        run: |
+          python3 - <<'PY'
+          # Fails when sonar-project.properties would leave a C/C++ file unanalysed:
+          # the CFamily analyzer disregards sonar.tests, so every tracked C-family
+          # file must be in sonar.sources, and no file may be indexed twice.
+          import re, subprocess, sys
+          CFAMILY = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+                     ".ino", ".ipp", ".tpp", ".inl")
+          props, logical = {}, ""
+          for raw in open("sonar-project.properties", encoding="utf-8").read().splitlines():
+              line = raw.strip()
+              if not logical and (not line or line.startswith(("#", "!"))):
+                  continue
+              if line.endswith("\\"):
+                  logical += line[:-1]
+                  continue
+              logical += line
+              key, _, value = logical.partition("=")
+              props[key.strip()] = value.strip()
+              logical = ""
+          def items(key):
+              return [p.strip() for p in props.get(key, "").split(",") if p.strip()]
+          def rx(pattern):
+              out, i = [], 0
+              while i < len(pattern):
+                  if pattern.startswith("**/", i):
+                      out.append("(?:.*/)?"); i += 3
+                  elif pattern.startswith("**", i):
+                      out.append(".*"); i += 2
+                  elif pattern[i] == "*":
+                      out.append("[^/]*"); i += 1
+                  elif pattern[i] == "?":
+                      out.append("[^/]"); i += 1
+                  else:
+                      out.append(re.escape(pattern[i])); i += 1
+              return re.compile("".join(out) + r"\Z")
+          def keeps(path, roots_key, incl_key, excl_key):
+              roots = [r.strip("/") for r in items(roots_key)]
+              if not any(r in (".", "") or path == r or path.startswith(r + "/") for r in roots):
+                  return False
+              incl = [rx(p) for p in items(incl_key)]
+              if incl and not any(p.match(path) for p in incl):
+                  return False
+              return not any(p.match(path) for p in map(rx, items(excl_key)))
+          tracked = subprocess.run(["git", "ls-files", "-z"], check=True,
+                                   capture_output=True, text=True).stdout.split("\0")
+          bad = []
+          for path in filter(None, tracked):
+              main = keeps(path, "sonar.sources", "sonar.inclusions", "sonar.exclusions")
+              test = keeps(path, "sonar.tests", "sonar.test.inclusions", "sonar.test.exclusions")
+              if main and test:
+                  bad.append(f"{path}: indexed as both main and test code")
+              elif path.lower().endswith(CFAMILY) and not main:
+                  where = "test set" if test else "neither set"
+                  bad.append(f"{path}: C/C++ file in the {where}; it must be in sonar.sources")
+          for message in bad:
+              print(message, file=sys.stderr)
+          if bad:
+              sys.exit(f"{len(bad)} file(s) break the SonarCloud scope in sonar-project.properties")
+          print("every tracked C/C++ file is main code and no file is indexed twice")
+          PY
       - name: just ${{ matrix.recipe }}
         run: nix develop --command just ${{ matrix.recipe }}
 

@@ -3,8 +3,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_error.hpp"
+
 #include <optional>
-#include <stdexcept>
 #include <vector>
 
 using weave::Channel;
@@ -15,7 +16,7 @@ namespace {
 Task<void> produce(Channel<int> channel, int count) {
     for (int i = 0; i < count; ++i) {
         if (!co_await channel.send(i)) {
-            throw std::logic_error("channel closed early");
+            throw weave_test::TestError("channel closed early");
         }
     }
     channel.close();

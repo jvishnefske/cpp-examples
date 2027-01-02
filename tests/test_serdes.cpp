@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -22,6 +24,8 @@ struct Reading {
     std::int64_t seq{};
     Unit unit{Unit::celsius};
     std::optional<float> error;
+
+    friend bool operator==(const Reading &, const Reading &) = default;
 };
 constexpr auto weave_fields(weave::Type<Reading>) {
     return weave::fields(weave::field("sensor", &Reading::sensor), weave::field("value", &Reading::value),
@@ -33,17 +37,12 @@ struct Batch {
     std::vector<Reading> readings;
     std::variant<std::int32_t, std::string> tag;
     bool final_batch{};
+
+    friend bool operator==(const Batch &, const Batch &) = default;
 };
 constexpr auto weave_fields(weave::Type<Batch>) {
     return weave::fields(weave::field("readings", &Batch::readings), weave::field("tag", &Batch::tag),
                          weave::field("final", &Batch::final_batch));
-}
-
-bool operator==(const Reading &a, const Reading &b) {
-    return a.sensor == b.sensor && a.value == b.value && a.seq == b.seq && a.unit == b.unit && a.error == b.error;
-}
-bool operator==(const Batch &a, const Batch &b) {
-    return a.readings == b.readings && a.tag == b.tag && a.final_batch == b.final_batch;
 }
 
 Batch example() {
@@ -71,6 +70,31 @@ TEST_CASE("binary round trip") {
     const auto decoded = weave::decode<sample::Batch>(encoded);
     REQUIRE(decoded.ok());
     REQUIRE(decoded.value() == batch);
+}
+
+TEST_CASE("readings and batches are equal only when every field is") {
+    const sample::Reading reading{"a", 1.5, 3, sample::Unit::kelvin, 0.25F};
+    const sample::Reading same{"a", 1.5, 3, sample::Unit::kelvin, 0.25F};
+    std::array<sample::Reading, 5> one_field_differs;
+    one_field_differs.fill(reading);
+    one_field_differs[0].sensor = "b";
+    one_field_differs[1].value = 2.5;
+    one_field_differs[2].seq = 4;
+    one_field_differs[3].unit = sample::Unit::celsius;
+    one_field_differs[4].error.reset();
+    REQUIRE(reading == same);
+    REQUIRE(
+        std::ranges::none_of(one_field_differs, [&reading](const sample::Reading &other) { return other == reading; }));
+
+    const auto batch = sample::example();
+    const auto same_batch = sample::example();
+    std::array<sample::Batch, 3> one_member_differs;
+    one_member_differs.fill(batch);
+    one_member_differs[0].readings.pop_back();
+    one_member_differs[1].tag = std::int32_t{7};
+    one_member_differs[2].final_batch = false;
+    REQUIRE(batch == same_batch);
+    REQUIRE(std::ranges::none_of(one_member_differs, [&batch](const sample::Batch &other) { return other == batch; }));
 }
 
 TEST_CASE("text round trip and format") {

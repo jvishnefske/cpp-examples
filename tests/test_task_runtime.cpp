@@ -3,10 +3,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 
+#include "test_error.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,7 +22,7 @@ Task<int> forty_two() { co_return 42; }
 Task<int> add_one(Task<int> inner) { co_return co_await std::move(inner) + 1; }
 
 Task<std::string> fails() {
-    throw std::runtime_error("boom");
+    throw weave_test::TestError("boom");
     co_return std::string{};
 }
 
@@ -106,11 +107,11 @@ TEST_CASE("spawned tasks finish before the runtime is destroyed") {
 }
 
 TEST_CASE("errors from spawned tasks reach on_error") {
-    std::atomic<int> errors{0};
+    std::atomic errors{0};
     {
         weave::Runtime rt({.threads = 1, .on_error = [&errors](const std::exception_ptr &) { errors.fetch_add(1); }});
         rt.spawn([]() -> Task<void> {
-            throw std::runtime_error("lost");
+            throw weave_test::TestError("lost");
             co_return;
         }());
     }
@@ -118,15 +119,15 @@ TEST_CASE("errors from spawned tasks reach on_error") {
 }
 
 TEST_CASE("an error handler that throws does not stop the runtime") {
-    std::atomic<int> calls{0};
+    std::atomic calls{0};
     {
         weave::Runtime rt({.threads = 1, .on_error = [&calls](const std::exception_ptr &) {
                                calls.fetch_add(1);
-                               throw std::runtime_error("handler failed");
+                               throw weave_test::TestError("handler failed");
                            }});
         for (int i = 0; i < 2; ++i) {
             rt.spawn([]() -> Task<void> {
-                throw std::runtime_error("lost");
+                throw weave_test::TestError("lost");
                 co_return;
             }());
         }
