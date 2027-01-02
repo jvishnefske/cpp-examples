@@ -20,7 +20,23 @@ foreach kind, source : targets
   test('fuzz_corpus_' + kind, replay, args: [corpus / kind], suite: 'fuzz', timeout: 120)
 endforeach
 
-executable('make_seeds', 'make_seeds.cpp', fuzz_common, dependencies: weave_dep)
+make_seeds = executable('make_seeds', 'make_seeds.cpp', fuzz_common, dependencies: weave_dep)
+
+# The committed seeds are what make_seeds writes now (`just seeds` rewrites them).
+test(
+  'fuzz_seeds_current',
+  find_program('sh'),
+  args: [
+    '-c',
+    'rm -rf "$3" && "$1" "$3" > /dev/null && for f in "$3"/binary/* "$3"/text/*; do cmp "$f" "$2/${f#"$3"/}" || exit 1; done',
+    'sh',
+    make_seeds,
+    corpus,
+    meson.current_build_dir() / 'seeds',
+  ],
+  suite: 'fuzz',
+  timeout: 60,
+)
 
 if get_option('fuzz')
   foreach kind, source : targets
