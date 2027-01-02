@@ -34,7 +34,7 @@ template <class State> struct MachineCell {
 };
 
 template <class State, class Input, class Transition> struct MachineStep {
-    Transition transition;
+    [[no_unique_address]] Transition transition;
 
     Task<State> operator()(MachineCell<State> &cell, Input input) {
         State next = co_await call_stage(transition, State(cell.current), std::move(input));
