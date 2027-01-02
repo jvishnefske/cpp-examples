@@ -165,6 +165,24 @@ TEST_CASE("text decoding rejects malformed input") {
     REQUIRE_FALSE(weave::from_text<std::vector<int>>("[1,2] x").ok());
 }
 
+TEST_CASE("text escapes control characters and reads them back") {
+    const std::string controls = "a\rb\x01\x1f";
+    const auto text = weave::to_text(controls);
+    REQUIRE(text == R"("a\rb\u0001\u001f")");
+    const auto back = weave::from_text<std::string>(text);
+    REQUIRE(back.ok());
+    REQUIRE(back.value() == controls);
+
+    const auto mixed_case = weave::from_text<std::string>(R"("\u00Ab\u00fF")");
+    REQUIRE(mixed_case.ok());
+    REQUIRE(mixed_case.value() == "\xAB\xFF");
+
+    REQUIRE_FALSE(weave::from_text<std::string>(R"("\u00")").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>(R"("\u00zz")").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>(R"("\)").ok());
+    REQUIRE_FALSE(weave::from_text<std::string>("\"a\x01\"").ok());
+}
+
 TEST_CASE("nesting depth is limited") {
     std::string deep(200, '[');
     deep += std::string(200, ']');
